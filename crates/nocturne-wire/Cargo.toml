@@ -1,0 +1,22 @@
+[package]
+name = "nocturne-wire"
+description = "Authenticated handshake and encrypted frame transport for Nocturne tunnels."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nocturne-crypto = { path = "../nocturne-crypto" }
+thiserror.workspace = true
+serde.workspace = true
+bincode.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+rand.workspace = true
+tokio = { workspace = true }
+futures.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

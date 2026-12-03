@@ -1,0 +1,231 @@
+//! End to end: SOCKS5 client -> encrypted tunnel -> relay -> echo server.
+//!
+//! This exercises every layer together: SOCKS5 parsing, the handshake, framed
+//! data transfer in both directions, and the receipt exchange at teardown.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nocturne_crypto::{Identity, StaticKey};
+use nocturne_tunnel::{proxy_one, serve_session, ClientConfig, RelayConfig};
+use nocturne_wire::{ReplayCache, SecureStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+async fn echo_server() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if socket.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+struct Relay {
+    addr: SocketAddr,
+    identity: Identity,
+    static_key: StaticKey,
+}
+
+fn server_config(cfg: &RelayConfig) -> nocturne_wire::ServerConfig {
+    nocturne_wire::ServerConfig {
+        identity: cfg.identity.clone(),
+        static_key: cfg.static_key.clone(),
+    }
+}
+
+async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunnel::Receipt>) {
+    let identity = Identity::generate();
+    let static_key = StaticKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let cfg = RelayConfig {
+        identity: identity.clone(),
+        static_key: static_key.clone(),
+        price_per_mb,
+        epoch: 3,
+        allow_private_targets: true,
+        max_session_bytes: 0,
+        connect_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    };
+    let (tx, rx) = mpsc::channel(4);
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let cfg = cfg.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut replay = ReplayCache::new(600);
+                let Ok(secure) =
+                    SecureStream::accept(socket, &server_config(&cfg), &mut replay).await
+                else {
+                    return;
+                };
+                if let Ok(Some(receipt)) = serve_session(secure, &cfg).await {
+                    let _ = tx.send(receipt).await;
+                }
+            });
+        }
+    });
+
+    (
+        Relay {
+            addr,
+            identity,
+            static_key,
+        },
+        rx,
+    )
+}
+
+async fn socks_request(socks: &mut TcpStream, target: SocketAddr) -> bool {
+    socks.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+    let mut greeting = [0u8; 2];
+    socks.read_exact(&mut greeting).await.unwrap();
+    if greeting != [0x05, 0x00] {
+        return false;
+    }
+    let ip = match target {
+        SocketAddr::V4(v4) => v4.ip().octets().to_vec(),
+        SocketAddr::V6(_) => panic!("test uses IPv4"),
+    };
+    let mut req = vec![0x05, 0x01, 0x00, 0x01];
+    req.extend_from_slice(&ip);
+    req.extend_from_slice(&target.port().to_be_bytes());
+    socks.write_all(&req).await.unwrap();
+    let mut reply = [0u8; 10];
+    socks.read_exact(&mut reply).await.unwrap();
+    reply[1] == 0
+}
+
+#[tokio::test]
+async fn socks_client_reaches_echo_through_relay_and_gets_a_receipt() {
+    let echo = echo_server().await;
+    let (relay, mut receipts) = start_relay(1_000).await;
+
+    let client_identity = Identity::generate();
+    let client_static = StaticKey::generate();
+    let cfg = Arc::new(ClientConfig {
+        identity: client_identity.clone(),
+        static_key: client_static,
+        relay_static: relay.static_key.public_key(),
+        relay_identity: relay.identity.public_key(),
+        relay_addr: relay.addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    });
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::channel(4);
+    let cfg_clone = cfg.clone();
+    tokio::spawn(async move {
+        let (socket, _) = socks_listener.accept().await.unwrap();
+        if let Ok(Some(receipt)) = proxy_one(&cfg_clone, socket).await {
+            let _ = tx.send(receipt).await;
+        }
+    });
+
+    let mut app = TcpStream::connect(socks_addr).await.unwrap();
+    assert!(socks_request(&mut app, echo).await);
+
+    let payload = b"nocturne tunnel test payload";
+    app.write_all(payload).await.unwrap();
+    let mut echoed = vec![0u8; payload.len()];
+    app.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, payload);
+
+    app.shutdown().await.unwrap();
+
+    let receipt = timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("client side receipt within timeout")
+        .expect("client side receipt present");
+    receipt.validate().expect("client receipt is valid");
+    assert_eq!(receipt.relay, relay.identity.address());
+    assert_eq!(receipt.client, client_identity.address());
+    assert_eq!(receipt.epoch, 3);
+    assert_eq!(receipt.bytes_up, payload.len() as u64);
+    assert_eq!(receipt.bytes_down, payload.len() as u64);
+    assert_eq!(receipt.amount(), 1_000);
+
+    let relay_receipt = timeout(Duration::from_secs(10), receipts.recv())
+        .await
+        .expect("relay side receipt within timeout")
+        .expect("relay side receipt present");
+    relay_receipt.validate().expect("relay receipt is valid");
+    assert_eq!(relay_receipt.id(), receipt.id());
+}
+
+#[tokio::test]
+async fn relay_refuses_private_destination_when_policy_is_off() {
+    let echo = echo_server().await;
+    let identity = Identity::generate();
+    let static_key = StaticKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+    let cfg = RelayConfig {
+        identity: identity.clone(),
+        static_key: static_key.clone(),
+        price_per_mb: 1,
+        epoch: 0,
+        allow_private_targets: false,
+        max_session_bytes: 0,
+        connect_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    };
+    let server_cfg = server_config(&cfg);
+    tokio::spawn(async move {
+        let mut replay = ReplayCache::new(600);
+        let (socket, _) = listener.accept().await.unwrap();
+        let secure = SecureStream::accept(socket, &server_cfg, &mut replay)
+            .await
+            .unwrap();
+        let _ = serve_session(secure, &cfg).await;
+    });
+
+    let client_cfg = ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: static_key.public_key(),
+        relay_identity: identity.public_key(),
+        relay_addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    };
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (socket, _) = socks_listener.accept().await.unwrap();
+        let _ = proxy_one(&client_cfg, socket).await;
+    });
+
+    let mut app = TcpStream::connect(socks_addr).await.unwrap();
+    let allowed = socks_request(&mut app, echo).await;
+    assert!(!allowed, "SOCKS reply must report failure");
+}

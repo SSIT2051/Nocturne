@@ -1,0 +1,34 @@
+[package]
+name = "nocturne-node"
+description = "Nocturne daemon: relay server, validator, JSON-RPC and CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "nocturne"
+path = "src/main.rs"
+
+[dependencies]
+nocturne-crypto = { path = "../nocturne-crypto" }
+nocturne-wire = { path = "../nocturne-wire" }
+nocturne-tunnel = { path = "../nocturne-tunnel" }
+nocturne-chain = { path = "../nocturne-chain" }
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bincode.workspace = true
+hex.workspace = true
+clap.workspace = true
+tokio = { workspace = true }
+tokio-util.workspace = true
+futures.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { workspace = true }
+tower-http.workspace = true
+rand.workspace = true
+reqwest.workspace = true

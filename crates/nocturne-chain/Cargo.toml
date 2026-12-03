@@ -1,0 +1,21 @@
+[package]
+name = "nocturne-chain"
+description = "Nocturne ledger: accounts, staking, relay receipts and proof-of-stake consensus."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nocturne-crypto = { path = "../nocturne-crypto" }
+nocturne-tunnel = { path = "../nocturne-tunnel" }
+thiserror.workspace = true
+serde.workspace = true
+bincode.workspace = true
+hex.workspace = true
+tracing.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

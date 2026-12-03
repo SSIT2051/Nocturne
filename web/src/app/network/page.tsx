@@ -1,0 +1,251 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  ArrowUpDown,
+  Check,
+  Gauge,
+  Globe2,
+  Search,
+  Server,
+  ShieldCheck,
+  Wallet,
+} from "lucide-react";
+import { PageShell } from "@/components/PageShell";
+import { StatCard } from "@/components/StatCard";
+import { useConnection } from "@/lib/connection";
+import { formatNoctCompact, formatNumber, shortAddress } from "@/lib/format";
+import { useNocturne } from "@/lib/useNocturne";
+import type { Relay } from "@/lib/types";
+
+const REGIONS: Record<string, { city: string; code: string }> = {
+  fra: { city: "Frankfurt", code: "DE" },
+  ams: { city: "Amsterdam", code: "NL" },
+  tyo: { city: "Tokyo", code: "JP" },
+  sin: { city: "Singapore", code: "SG" },
+  yyz: { city: "Toronto", code: "CA" },
+  gru: { city: "São Paulo", code: "BR" },
+  syd: { city: "Sydney", code: "AU" },
+  kef: { city: "Reykjavík", code: "IS" },
+  lon: { city: "London", code: "GB" },
+  nyc: { city: "New York", code: "US" },
+};
+
+function describe(relay: Relay) {
+  const prefix = relay.endpoint.slice(0, 3).toLowerCase();
+  return REGIONS[prefix] ?? { city: relay.endpoint.split(":")[0], code: "NET" };
+}
+
+type Sort = "price" | "capacity" | "earned";
+
+export default function NetworkPage() {
+  const { relays, status } = useNocturne();
+  const { preferredRelay, setPreferredRelay } = useConnection();
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("price");
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const list = relays.filter((relay) => {
+      if (!needle) return true;
+      return (
+        relay.endpoint.toLowerCase().includes(needle) ||
+        relay.address.toLowerCase().includes(needle) ||
+        describe(relay).city.toLowerCase().includes(needle)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (sort === "capacity") return b.capacity_mbps - a.capacity_mbps;
+      if (sort === "earned") return b.earned - a.earned;
+      return a.price_per_mb - b.price_per_mb;
+    });
+  }, [relays, query, sort]);
+
+  const medianPrice = useMemo(() => {
+    if (relays.length === 0) return 0;
+    const prices = relays.map((relay) => relay.price_per_mb).sort((a, b) => a - b);
+    return prices[Math.floor(prices.length / 2)];
+  }, [relays]);
+
+  const capacity = relays.reduce((total, relay) => total + relay.capacity_mbps, 0);
+
+  return (
+    <PageShell
+      title="Relays"
+      subtitle="Every relay is staked, priced and verifiable on chain."
+    >
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+        <StatCard
+          label="Online"
+          value={formatNumber(relays.length)}
+          hint={`${status.validators} validators`}
+          icon={Server}
+        />
+        <StatCard
+          label="Median price"
+          value={`${medianPrice} / MB`}
+          hint="base units of NOCT"
+          icon={Wallet}
+          accent="cyan"
+        />
+        <StatCard
+          label="Aggregate capacity"
+          value={`${(capacity / 1000).toFixed(1)} Gbps`}
+          hint="advertised"
+          icon={Gauge}
+          accent="emerald"
+        />
+        <StatCard
+          label="Registry"
+          value="on chain"
+          hint={`height ${formatNumber(status.height)}`}
+          icon={ShieldCheck}
+          accent="amber"
+        />
+      </div>
+
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[220px] flex-1">
+          <Search
+            size={15}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/30"
+          />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search city, endpoint or address"
+            className="w-full rounded-xl border border-white/[0.07] bg-white/[0.02] py-2.5 pl-9 pr-3 text-[13px] text-white placeholder:text-white/25 focus:border-violet-400/40 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+          />
+        </div>
+        <div className="flex items-center gap-1 rounded-xl border border-white/[0.07] bg-white/[0.02] p-1">
+          <ArrowUpDown size={13} className="ml-2 mr-1 text-white/30" />
+          {(
+            [
+              ["price", "Cheapest"],
+              ["capacity", "Capacity"],
+              ["earned", "Top earners"],
+            ] as [Sort, string][]
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              onClick={() => setSort(value)}
+              className={`rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                sort === value
+                  ? "bg-white/[0.08] text-white"
+                  : "text-white/40 hover:text-white/70"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {filtered.map((relay) => {
+          const region = describe(relay);
+          const active = preferredRelay === relay.endpoint;
+          return (
+            <div
+              key={relay.address}
+              className={`panel panel-hover p-5 ${
+                active ? "border-violet-400/30 bg-violet-500/[0.06]" : ""
+              }`}
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3">
+                  <span className="mono flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/15 bg-gradient-to-br from-violet-500/[0.12] to-cyan-400/[0.06] text-[11px] font-semibold tracking-wider text-violet-200">
+                    {region.code}
+                  </span>
+                  <div>
+                    <div className="text-[14px] font-semibold text-white">
+                      {region.city}
+                    </div>
+                    <div className="mono text-[10.5px] text-white/30">
+                      {shortAddress(relay.address, 12, 6)}
+                    </div>
+                  </div>
+                </div>
+                {active && (
+                  <span className="chip border-violet-400/25 bg-violet-500/10 text-violet-200">
+                    <Check size={11} /> selected
+                  </span>
+                )}
+              </div>
+
+              <div className="mono mt-4 truncate rounded-lg border border-white/[0.05] bg-black/25 px-2.5 py-1.5 text-[11px] text-white/45">
+                {relay.endpoint}
+              </div>
+
+              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <div className="stat-label">Price</div>
+                  <div className="mono mt-1 text-[13px] text-white">
+                    {relay.price_per_mb}
+                  </div>
+                </div>
+                <div>
+                  <div className="stat-label">Capacity</div>
+                  <div className="mono mt-1 text-[13px] text-white">
+                    {relay.capacity_mbps} M
+                  </div>
+                </div>
+                <div>
+                  <div className="stat-label">Earned</div>
+                  <div className="mono mt-1 text-[13px] text-white">
+                    {formatNoctCompact(relay.earned)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 h-1 overflow-hidden rounded-full bg-white/[0.06]">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400"
+                  style={{
+                    width: `${Math.min(100, (relay.capacity_mbps / 3200) * 100)}%`,
+                  }}
+                />
+              </div>
+
+              <button
+                onClick={() => setPreferredRelay(relay.endpoint)}
+                className={`mt-4 w-full ${active ? "btn-ghost" : "btn-primary"}`}
+              >
+                {active ? "Using this relay" : "Route through here"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {filtered.length === 0 && (
+        <div className="panel mt-5 flex flex-col items-center justify-center p-12 text-center">
+          <Globe2 size={22} className="text-white/25" />
+          <div className="mt-3 text-sm text-white/60">No relays match</div>
+          <p className="mt-1 text-[12px] text-white/30">
+            Try a different city or endpoint.
+          </p>
+        </div>
+      )}
+
+      <div className="panel mt-6 flex flex-wrap items-center justify-between gap-4 p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-400/20 bg-violet-500/10 text-violet-300">
+            <Server size={16} />
+          </span>
+          <div>
+            <div className="text-[13px] font-semibold text-white">
+              Run a relay, earn NOCT
+            </div>
+            <div className="text-[11.5px] text-white/35">
+              Stake {formatNumber(1_000)} NOCT, publish your endpoint, serve traffic.
+            </div>
+          </div>
+        </div>
+        <code className="mono rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2 text-[11px] text-violet-200/80">
+          nocturne relay --price-per-mb 120
+        </code>
+      </div>
+    </PageShell>
+  );
+}

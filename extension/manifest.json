@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Nocturne",
+  "version": "0.1.0",
+  "description": "Route this browser through your local Nocturne tunnel. Encrypted end to end, paid in NOCT.",
+  "minimum_chrome_version": "116",
+  "permissions": ["proxy", "storage", "alarms"],
+  "host_permissions": [
+    "http://127.0.0.1:8545/*",
+    "http://localhost:8545/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Nocturne",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
