@@ -10,6 +10,7 @@ members = [
     "crates/nocturne-node",
     "crates/nocturne-wasm",
     "apps/desktop/src-tauri",
+    "apps/desktop-native",
 ]
 
 [workspace.package]

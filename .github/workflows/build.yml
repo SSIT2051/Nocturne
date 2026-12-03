@@ -292,3 +292,50 @@ jobs:
           name: nocturne-android-native
           path: apps/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
+
+  desktop-native:
+    name: desktop-native (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+
+      - name: Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 \
+            libwayland-client0 xvfb x11-utils
+
+      - name: Tests
+        run: cargo test -p nocturne-native --verbose
+
+      - name: Build the client
+        run: cargo build -p nocturne-native --release
+
+      - name: Headless launch (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1100x760x24" bash -c \
+            './target/release/nocturne & pid=$!; sleep 8; kill -0 $pid && echo "window stayed up"; kill $pid'
+
+      - name: Collect binary
+        shell: bash
+        run: |
+          mkdir -p artifact
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/nocturne.exe artifact/ || true
+          else
+            cp target/release/nocturne artifact/ || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nocturne-${{ matrix.os }}
+          path: artifact/*
