@@ -36,10 +36,6 @@ jobs:
       - name: Install shell dependencies
         run: npm --prefix apps/desktop ci
 
-      - name: Generate platform icons
-        run: npx tauri icon src-tauri/icons/icon.png
-        working-directory: apps/desktop
-
       - name: Build installer
         run: npx tauri build
         working-directory: apps/desktop
@@ -73,6 +69,8 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
+      - uses: android-actions/setup-android@v3
+
       - name: Android SDK components
         run: |
           yes | sdkmanager --licenses > /dev/null || true
@@ -91,10 +89,6 @@ jobs:
 
       - name: Install shell dependencies
         run: npm --prefix apps/desktop ci
-
-      - name: Generate platform icons
-        run: npx tauri icon src-tauri/icons/icon.png
-        working-directory: apps/desktop
 
       - name: Initialise the Android project
         run: npx tauri android init --ci
