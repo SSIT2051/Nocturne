@@ -241,13 +241,20 @@ Every push builds all four surfaces and publishes them to
 
 | Platform | Package |
 | --- | --- |
-| Linux | `.deb`, `.rpm`, `.AppImage` |
+| Linux | `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` |
 | macOS | `.dmg` (Apple silicon; build on an Intel mac for x86) |
 | Windows | `.msi`, `-setup.exe` |
 | Android | universal `.apk` (arm64-v8a, armeabi-v7a, x86, x86_64) |
 
 The packages are unsigned, so Windows SmartScreen and Android will warn once
 until a signing key is added.
+
+The AppImage bundles the interface, the Rust shell, WebKit and GTK inside one
+squashfs image, so it does not depend on a particular distribution's layout. It
+needs FUSE 2 (`libfuse2` on Debian and Ubuntu, `fuse2` on Fedora); on hosts
+without FUSE run `./Nocturne_*.AppImage --appimage-extract-and-run`. The
+`linux-x86_64.tar.gz` is the same tree unpacked, so it runs from any directory
+with no FUSE at all: `tar xzf Nocturne_*_linux-x86_64.tar.gz && ./AppRun`.
 
 ## Boosting and the market
 
