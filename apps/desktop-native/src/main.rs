@@ -700,6 +700,20 @@ impl App {
         });
 
         panel(ui, |ui| {
+            eyebrow(ui, "Key storage");
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "The recovery phrase is stored unencrypted in profile.json (mode 0600). \
+                     Anyone who can read your disk can sign as you. Turn on full-disk \
+                     encryption until a keyring-backed store replaces this file.",
+                )
+                .size(12.0)
+                .color(MUTED),
+            );
+        });
+
+        panel(ui, |ui| {
             eyebrow(ui, "Reset");
             ui.add_space(6.0);
             ui.label(
