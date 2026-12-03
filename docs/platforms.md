@@ -1,95 +1,105 @@
-# Shipping Nocturne as a native app
+# Shipping Nocturne on every platform
 
-One Rust core, four targets: Linux, macOS, Windows and Android (iOS builds from
-the same code but is not on the roadmap yet).
+One Rust core, one design system, a native body per platform. The core crates
+(`nocturne-crypto`, `nocturne-wire`, `nocturne-tunnel`, `nocturne-chain`,
+`nocturne-node`) are shared by everything below; only the interface layer and
+the operating-system integration differ.
 
-## Why this stack
+| Platform | Body | Tunnel integration | Status |
+| --- | --- | --- | --- |
+| Web | Next.js static export in `web/` | local SOCKS/HTTP front end | shipping |
+| Linux | Tauri 2 shell over the same export | in-process SOCKS front end | shipping |
+| macOS | Tauri 2 shell over the same export | in-process SOCKS front end | shipping |
+| Windows | Tauri 2 shell over the same export | in-process SOCKS front end | shipping |
+| Android | Kotlin + Jetpack Compose in `apps/android/` | `VpnService` + userspace stack in `nocturne-tun` | shipping |
+| Browser | MV3 extension in `extension/` | `chrome.proxy` to the local front end | shipping |
 
-The requirement was maximum control, a codebase we can audit, and no vendor that
-can change the rules under us. That rules out Electron (bundles Chromium, ~120 MB
-of someone else's runtime we cannot certify) and Flutter (a second language and
-framework for the shell). What is left is the platform webview driven by Rust.
+The web export is the design reference. Every other body reproduces the same
+screens, the same four onboarding steps and the same tokens (see
+`web/src/app/globals.css`): ink `#08080A`, panel `#111115`, foreground
+`#E9E9EE`, accent `#4F86F7`, and the monospace treatment for addresses, keys
+and rates.
 
-| Layer | Choice | Why |
-| --- | --- | --- |
-| Core, tunnel, chain | Rust crates in this repo | memory safe, no GC, auditable, compiles to every target |
-| App shell | Tauri 2 | Rust process owns the window; the UI is our own static export |
-| Renderer | the OS webview | no bundled browser, so the trust boundary stays the OS one |
-| Android | the same Tauri 2 project | one build system instead of a second app in Kotlin |
-| Browser | the extension in `extension/` | the browser is a target, not a second product |
+## Android
 
-Tauri's process model is the reason it wins here: the privileged half is Rust,
-speaks directly to `nocturne-tunnel`, and holds the keys. The webview gets a
-narrow command surface, not a Node runtime with a filesystem handle.
+`apps/android` is a real Android application, not a WebView. Compose draws the
+interface; `NocturneVpnService` owns the tunnel.
 
-## Build matrix
+```
+cd apps/android
+gradle assembleDebug        # needs the Android SDK and the .so files below
+```
 
-All commands run from `apps/desktop`.
+The native libraries come from the workspace:
 
-**Linux** (needs `libwebkit2gtk-4.1-dev`, `libssl-dev`, `libayatana-appindicator3-dev`):
+```
+cargo ndk -t arm64-v8a -t x86_64 \
+  -o apps/android/app/src/main/jniLibs \
+  build -p nocturne-mobile --release
+```
+
+`nocturne-mobile` exposes four JNI entry points: start the SOCKS front end,
+hand it a TUN descriptor, stop, and read counters. Everything else — the
+handshake, the AEAD framing, the TCP state machine — stays in Rust.
+
+### How the Android tunnel works
+
+`VpnService` hands the app a file descriptor carrying raw IPv4 packets. The
+kernel is out of the loop, so `nocturne-tun` (smoltcp) terminates TCP itself:
+
+1. a SYN is snooped as it leaves the descriptor, and a listening socket is
+   opened for that destination;
+2. once the flow is established, a thread dials the local SOCKS front end,
+   which already speaks the Nocturne relay protocol;
+3. bytes are pumped in both directions through the socket pair;
+4. DNS on UDP port 53 is rewritten as DNS over TCP and pushed through the same
+   front end, because a SOCKS `CONNECT` cannot carry UDP and plaintext DNS
+   would leak every domain anyway.
+
+Only TCP and DNS are forwarded. QUIC and other UDP traffic is dropped, so apps
+fall back to TCP. That is a deliberate trade: nothing leaves the device in
+clear text, at the cost of some latency on sites that insist on UDP.
+
+The kill switch maps to `Builder.setBlocking(true)`, which drops packets while
+the tunnel is down instead of letting them out unprotected.
+
+### What is verified
+
+* `cargo test -p nocturne-tun` covers the packet path: a synthetic SYN is
+  recognised, a listener answers with a SYN-ACK, and the SOCKS handshake is
+  exercised against a local proxy.
+* `cargo test --workspace` covers the relay, chain and crypto crates.
+* CI assembles the APK for `arm64-v8a` and `x86_64` and asserts both libraries
+  are inside it.
+
+Not verified: behaviour on a physical handset. The stack is exercised against
+synthetic packets, not a live radio.
+
+## Desktop
+
+The Tauri 2 shell keeps the privileged half in Rust: it owns the window, speaks
+to `nocturne-tunnel` directly, and exposes a narrow command surface to the
+webview. Build commands live in `apps/desktop`.
 
 ```
 npm install
 npm run tauri build
-# target/release/bundle/{deb,rpm,appimage}/Nocturne
 ```
 
-**macOS** (needs Xcode command line tools; sign with your own Developer ID):
+Linux needs `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev` and
+`librsvg2-dev`; macOS needs the Xcode command line tools; Windows needs the
+MSVC toolchain and WebView2.
 
-```
-npm run tauri build -- --target universal-apple-darwin
-# target/release/bundle/dmg/Nocturne.dmg
-```
+## Browser extension
 
-**Windows** (needs the MSVC toolchain and WebView2, present on Windows 11):
+`extension/` is Manifest V3 and drives `chrome.proxy` against the same local
+listeners. It ships no keys and holds no state beyond the profile the page
+writes.
 
-```
-npm run tauri build
-# target/release/bundle/msi/Nocturne.msi
-```
+## Why a local listener at all
 
-**Android** (needs the Android SDK + NDK and `rustup target add aarch64-linux-android`):
-
-```
-npm run tauri android init     # once, creates src-tauri/gen/android
-npm run tauri android build --apk
-```
-
-The `crate-type = ["staticlib", "cdylib", "rlib"]` in
-`apps/desktop/src-tauri/Cargo.toml` is what makes the mobile targets possible;
-`lib.rs` holds the Tauri entry point and `main.rs` only calls it.
-
-## What has been verified, and what has not
-
-Being precise here matters more than a green checklist.
-
-* **Verified in this repository:** the Rust core (tunnel, chain, node, crypto)
-  builds and passes its tests; the web UI builds and exports; the browser
-  extension's service worker and popup pass a syntax and manifest check and
-  drive `chrome.proxy` against the local listeners; the SOCKS5 and HTTP front
-  ends were exercised end to end against a live devnet.
-* **Scaffolded, not built here:** the Tauri desktop project. This container has
-  no macOS SDK, no Windows toolchain and no Android SDK, so no installer or APK
-  was produced. The project compiles against Tauri 2 as written, but treat the
-  bundle commands above as the step you run on your own machine.
-
-## The proxy question
-
-Does Nocturne need a small proxy, or can't it work without one? It needs one,
-and that is not a compromise, it is the design.
-
-Applications do not speak "encrypted relay protocol". They speak SOCKS5 or HTTP.
-So every client ships a deliberately tiny local listener on `127.0.0.1` that
-accepts an ordinary connection from the app, wraps it in the tunnel, and hands
-the bytes to the relay. The `CONNECT` front end exists precisely because
-browsers cannot be configured with SOCKS5 without one.
-
-That listener is not a privacy hole:
-
-* it binds to loopback only, so nothing off the machine can reach it;
-* it terminates no TLS, so it cannot read the traffic it forwards;
-* it holds no secrets beyond the session keys it derives per connection.
-
-A WebAssembly client in the page would avoid the local listener, but a browser
-page cannot open raw sockets at all, which is why WebAssembly in this repo is
-used for key handling and verification rather than transport.
+Applications do not speak "encrypted relay protocol"; they speak SOCKS5 or
+HTTP. Every client therefore ships a small listener on `127.0.0.1` that accepts
+an ordinary connection, wraps it in the tunnel, and hands the bytes to the
+relay. It binds to loopback only, terminates no TLS, and holds no secrets
+beyond the per-session keys it derives.

@@ -1,7 +1,10 @@
 package network.nocturne.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -59,6 +62,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: ProfileStore
     private var pendingRelay: Relay? = null
 
+    private val notifications =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             startTunnel()
@@ -112,8 +118,15 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun startTunnel() {
         val relay = pendingRelay ?: return
+        askForNotifications()
         val intent = Intent(this, NocturneVpnService::class.java).apply {
             action = NocturneVpnService.ACTION_CONNECT
             putExtra(NocturneVpnService.EXTRA_ENDPOINT, relay.endpoint)
