@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
+import { MarketPanel } from "@/components/MarketPanel";
 import { PageShell } from "@/components/PageShell";
 import { StatCard } from "@/components/StatCard";
 import { useConnection } from "@/lib/connection";
@@ -102,6 +103,27 @@ export default function NetworkPage() {
           icon={ShieldCheck}
           accent="amber"
         />
+      </div>
+
+      <div className="mt-6 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
+        <MarketPanel relay={filtered[0]} />
+        <div className="card p-5">
+          <h2 className="text-[14px] font-semibold text-fg">How boosting works</h2>
+          <ul className="mt-2 space-y-2 text-[12px] leading-relaxed text-fg/50">
+            <li>
+              Lock NOCT behind a relay and its selection weight rises, up to 4×. The
+              lock is escrowed on chain for one epoch and returned automatically.
+            </li>
+            <li>
+              Boosters earn 40% of the extra revenue the boost creates, paid from the
+              relay&apos;s own receipts. A boost can never take more than half.
+            </li>
+            <li>
+              Bids reserve capacity for the epoch. The chain clears them against
+              advertised bandwidth, so the price moves with real demand.
+            </li>
+          </ul>
+        </div>
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">

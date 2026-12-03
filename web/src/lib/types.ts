@@ -21,6 +21,8 @@ export type Relay = {
   capacity_mbps: number;
   earned: number;
   registered_at: number;
+  boosted?: number;
+  boost_multiplier_pct?: number;
 };
 
 export type Block = {

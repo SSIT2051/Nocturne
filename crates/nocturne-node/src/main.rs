@@ -1,5 +1,6 @@
 //! Nocturne command line interface.
 
+mod auth;
 mod devnet;
 mod relay_node;
 mod rpc;

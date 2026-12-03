@@ -29,6 +29,20 @@ pub enum TxKind {
     },
     /// Claim relay earnings with a countersigned receipt.
     ClaimRelay { receipt: Receipt },
+    /// Lock tokens behind a relay to raise its selection weight.
+    ///
+    /// Boosters are paid a share of the uplift the boost creates, so the lock is
+    /// an investment in capacity people actually want, not a donation.
+    Boost { relay: Address, amount: u64 },
+    /// Reserve bandwidth from a relay for the coming epoch at a price ceiling.
+    ///
+    /// Bids are what price bandwidth: the chain clears them against advertised
+    /// capacity, so the price of a mebibyte is discovered rather than set.
+    Bid {
+        relay: Address,
+        price_per_mb: u64,
+        size_mb: u64,
+    },
 }
 
 /// An unsigned transaction.
@@ -65,6 +79,12 @@ impl Tx {
     pub fn transfer_value(&self) -> u64 {
         match &self.kind {
             TxKind::Transfer { amount, .. } | TxKind::Stake { amount } => *amount,
+            TxKind::Boost { amount, .. } => *amount,
+            TxKind::Bid {
+                price_per_mb,
+                size_mb,
+                ..
+            } => price_per_mb.saturating_mul(*size_mb),
             _ => 0,
         }
     }

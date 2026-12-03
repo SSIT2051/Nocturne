@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ChainError;
 use crate::params::{
-    emission_at, epoch_of, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY,
-    MIN_RELAY_PRICE, MIN_RELAY_STAKE, MIN_VALIDATOR_STAKE, RELAY_REWARD_SHARE_PCT,
-    UNBONDING_BLOCKS,
+    boost_multiplier_pct, emission_at, epoch_of, relay_epoch_capacity_bytes, BID_VALID_BLOCKS,
+    BOOST_LOCK_BLOCKS, BOOSTER_SHARE_PCT, MARKET_FLOOR_PRICE, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN,
+    MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE, MIN_RELAY_STAKE, MIN_VALIDATOR_STAKE,
+    RELAY_REWARD_SHARE_PCT, UNBONDING_BLOCKS,
 };
 use crate::tx::{SignedTx, TxKind};
 
@@ -59,6 +60,52 @@ pub struct RelayInfo {
     pub claimed_this_epoch: u64,
 }
 
+/// A boost position: tokens locked behind one relay by one account.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BoostKey {
+    /// Relay the boost supports.
+    pub relay: Address,
+    /// Account that locked the tokens.
+    pub owner: Address,
+}
+
+/// A live boost.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BoostPosition {
+    /// Tokens locked.
+    pub amount: u64,
+    /// Height after which the escrow is returned.
+    pub expires_at: u64,
+}
+
+/// A live bandwidth bid.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BidInfo {
+    /// Relay the bid targets.
+    pub relay: Address,
+    /// Highest price per mebibyte the bidder will pay.
+    pub price_per_mb: u64,
+    /// Mebibytes the bidder wants.
+    pub size_mb: u64,
+    /// Height after which the escrow is returned.
+    pub expires_at: u64,
+}
+
+/// What the auction cleared at.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Market {
+    /// Uniform clearing price per mebibyte.
+    pub clearing_price_per_mb: u64,
+    /// Mebibytes bid at or above the clearing price.
+    pub demand_mb: u64,
+    /// Mebibytes the network advertises for the epoch.
+    pub supply_mb: u64,
+    /// Epoch the snapshot belongs to.
+    pub epoch: u64,
+    /// Bids that were live when the snapshot was taken.
+    pub bids: u32,
+}
+
 /// The full ledger state.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
@@ -88,6 +135,12 @@ pub struct State {
     pub epoch_index: u64,
     /// Bytes claimed by relays in that epoch. Drives emission.
     pub epoch_bytes: u64,
+    /// Tokens locked behind relays, keyed by (relay, owner).
+    pub boosts: BTreeMap<BoostKey, BoostPosition>,
+    /// Live bandwidth bids, one per bidder.
+    pub bids: BTreeMap<Address, BidInfo>,
+    /// Result of the most recent auction.
+    pub market: Market,
 }
 
 impl State {
@@ -107,6 +160,12 @@ impl State {
             base_fee: 0,
             epoch_index: 0,
             epoch_bytes: 0,
+            boosts: BTreeMap::new(),
+            bids: BTreeMap::new(),
+            market: Market {
+                clearing_price_per_mb: MARKET_FLOOR_PRICE,
+                ..Default::default()
+            },
         }
     }
 
@@ -189,6 +248,120 @@ impl State {
             .checked_add(amount)
             .ok_or(ChainError::Overflow)?;
         Ok(())
+    }
+
+    /// Tokens locked behind `relay` by every booster.
+    pub fn boosted(&self, relay: &Address) -> u64 {
+        self.boosts
+            .iter()
+            .filter(|(key, _)| &key.relay == relay)
+            .map(|(_, position)| position.amount)
+            .sum()
+    }
+
+    /// Selection weight for `relay`, in percent. 100 means "no boost".
+    pub fn boost_multiplier_of(&self, relay: &Address) -> u64 {
+        boost_multiplier_pct(self.boosted(relay))
+    }
+
+    /// Pay `amount` to the boosters of `relay`, pro rata to their lock.
+    fn pay_boosters(&mut self, relay: &Address, amount: u64) {
+        let total = self.boosted(relay);
+        if total == 0 {
+            return;
+        }
+        let mut paid = 0u64;
+        let positions: Vec<(Address, u64)> = self
+            .boosts
+            .iter()
+            .filter(|(key, _)| &key.relay == relay)
+            .map(|(key, position)| (key.owner, position.amount))
+            .collect();
+        for (index, (owner, locked)) in positions.iter().enumerate() {
+            let share = if index + 1 == positions.len() {
+                amount - paid
+            } else {
+                (amount as u128 * *locked as u128 / total as u128) as u64
+            };
+            paid = paid.saturating_add(share);
+            if let Some(account) = self.accounts.get_mut(owner) {
+                account.balance = account.balance.saturating_add(share);
+            }
+        }
+    }
+
+    /// Return boost escrow whose lock has expired at `height`.
+    pub fn settle_boosts(&mut self, height: u64) {
+        let expired: Vec<(BoostKey, u64)> = self
+            .boosts
+            .iter()
+            .filter(|(_, position)| position.expires_at <= height)
+            .map(|(key, position)| (key.clone(), position.amount))
+            .collect();
+        for (key, amount) in expired {
+            self.boosts.remove(&key);
+            if let Some(account) = self.accounts.get_mut(&key.owner) {
+                account.balance = account.balance.saturating_add(amount);
+            }
+        }
+    }
+
+    /// Return bid escrow whose reservation has expired at `height`.
+    pub fn settle_bids(&mut self, height: u64) {
+        let expired: Vec<(Address, BidInfo)> = self
+            .bids
+            .iter()
+            .filter(|(_, bid)| bid.expires_at <= height)
+            .map(|(bidder, bid)| (*bidder, bid.clone()))
+            .collect();
+        for (bidder, bid) in expired {
+            self.bids.remove(&bidder);
+            let escrow = bid.price_per_mb.saturating_mul(bid.size_mb);
+            if let Some(account) = self.accounts.get_mut(&bidder) {
+                account.balance = account.balance.saturating_add(escrow);
+            }
+        }
+        if !self.bids.is_empty() || height % crate::params::EPOCH_BLOCKS == 0 {
+            self.recompute_market();
+        }
+    }
+
+    /// Clear the live bids against advertised capacity.
+    ///
+    /// This is a uniform-price auction: every accepted bid pays the same price,
+    /// the lowest one that still fits. Demand above supply pushes the price up,
+    /// spare capacity pushes it back towards the floor, which is what makes the
+    /// valuation move on its own.
+    pub fn recompute_market(&mut self) {
+        let supply_bytes: u64 = self
+            .relays
+            .values()
+            .map(|relay| relay_epoch_capacity_bytes(relay.capacity_mbps))
+            .fold(0u64, |acc, bytes| acc.saturating_add(bytes));
+        let supply_mb = supply_bytes / (1024 * 1024);
+
+        let mut bids: Vec<&BidInfo> = self.bids.values().collect();
+        bids.sort_by(|a, b| b.price_per_mb.cmp(&a.price_per_mb));
+
+        let mut filled = 0u64;
+        let mut clearing = MARKET_FLOOR_PRICE;
+        let mut demand_mb = 0u64;
+        for bid in &bids {
+            if filled.saturating_add(bid.size_mb) > supply_mb && filled > 0 {
+                break;
+            }
+            filled = filled.saturating_add(bid.size_mb);
+            demand_mb = demand_mb.saturating_add(bid.size_mb);
+            clearing = clearing.max(bid.price_per_mb);
+        }
+
+        self.market = Market {
+            clearing_price_per_mb: clearing,
+            demand_mb,
+            supply_mb,
+            epoch: epoch_of(self.height),
+            bids: bids.len() as u32,
+        };
     }
 
     /// Release unbonding stake whose lock has expired at `height`.
@@ -312,6 +485,52 @@ impl State {
             TxKind::ClaimRelay { receipt } => {
                 self.claim_receipt(sender, receipt)?;
             }
+            TxKind::Boost { relay, amount } => {
+                if *amount == 0 {
+                    return Err(ChainError::BadBoost);
+                }
+                if !self.relays.contains_key(relay) {
+                    return Err(ChainError::UnknownRelay);
+                }
+                let key = BoostKey {
+                    relay: *relay,
+                    owner: sender,
+                };
+                let entry = self.boosts.entry(key).or_insert(BoostPosition {
+                    amount: 0,
+                    expires_at: 0,
+                });
+                entry.amount = entry
+                    .amount
+                    .checked_add(*amount)
+                    .ok_or(ChainError::Overflow)?;
+                entry.expires_at = height.saturating_add(BOOST_LOCK_BLOCKS);
+            }
+            TxKind::Bid {
+                relay,
+                price_per_mb,
+                size_mb,
+            } => {
+                if !self.relays.contains_key(relay) {
+                    return Err(ChainError::UnknownRelay);
+                }
+                if *size_mb == 0 {
+                    return Err(ChainError::BadBid);
+                }
+                if !(MIN_RELAY_PRICE..=MAX_RELAY_PRICE).contains(price_per_mb) {
+                    return Err(ChainError::BadRelayPrice);
+                }
+                self.bids.insert(
+                    sender,
+                    BidInfo {
+                        relay: *relay,
+                        price_per_mb: *price_per_mb,
+                        size_mb: *size_mb,
+                        expires_at: height.saturating_add(BID_VALID_BLOCKS),
+                    },
+                );
+                self.recompute_market();
+            }
         }
         Ok(())
     }
@@ -359,6 +578,20 @@ impl State {
             self.epoch_bytes = 0;
         }
         self.epoch_bytes = self.epoch_bytes.saturating_add(receipt.total_bytes());
+        let multiplier = self.boost_multiplier_of(&sender);
+        let boosted = amount.saturating_mul(multiplier.saturating_sub(100))
+            / 100
+            * BOOSTER_SHARE_PCT
+            / 100;
+        // A boost can never take more than half of a relay's receipts, otherwise
+        // locking capital would be a way to capture the network's payments.
+        let booster_cut = boosted.min(amount / 2);
+        let to_relay = amount - booster_cut;
+
+        if booster_cut > 0 {
+            self.pay_boosters(&sender, booster_cut);
+        }
+
         let relay = self.relays.get_mut(&sender).expect("checked");
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(amount);
@@ -367,7 +600,7 @@ impl State {
             .accounts
             .get_mut(&sender)
             .expect("relay has an account");
-        account.balance = account.balance.saturating_add(amount);
+        account.balance = account.balance.saturating_add(to_relay);
         Ok(())
     }
 

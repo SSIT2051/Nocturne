@@ -56,6 +56,43 @@ pub const MAX_RELAY_PRICE: u64 = 10_000_000;
 /// Most a single relay may claim in one epoch.
 pub const MAX_CLAIM_PER_EPOCH: u64 = 1_000 * UNITS_PER_TOKEN;
 
+// ---- Boosting -------------------------------------------------------------
+
+/// Blocks a boost stays locked before its escrow returns.
+pub const BOOST_LOCK_BLOCKS: u64 = EPOCH_BLOCKS;
+/// Boost, in tokens, that buys a 100% selection weight uplift on a relay.
+pub const BOOST_UNIT: u64 = MIN_RELAY_STAKE;
+/// Highest selection weight multiplier a relay can reach, in percent.
+pub const BOOST_MAX_PCT: u64 = 400;
+/// Share of the boosted uplift that goes to the boosters rather than the relay.
+pub const BOOSTER_SHARE_PCT: u64 = 40;
+
+/// Selection weight for a relay with `boosted` tokens locked behind it.
+///
+/// Boost is a demand signal: people lock NOCT on the relay whose capacity they
+/// want more of. The uplift is linear but capped, so a whale cannot price every
+/// other relay out of the pool.
+pub fn boost_multiplier_pct(boosted: u64) -> u64 {
+    let uplift = (boosted as u128 * 100 / BOOST_UNIT as u128) as u64;
+    100 + uplift.min(BOOST_MAX_PCT - 100)
+}
+
+// ---- Bandwidth market -----------------------------------------------------
+
+/// A bid stays live for one epoch.
+pub const BID_VALID_BLOCKS: u64 = EPOCH_BLOCKS;
+/// Price used when nobody is bidding.
+pub const MARKET_FLOOR_PRICE: u64 = MIN_RELAY_PRICE;
+/// Capacity a relay is assumed to sell per epoch, derived from `capacity_mbps`
+/// and the target block time. One megabit-second is 125_000 bytes.
+pub fn relay_epoch_capacity_bytes(capacity_mbps: u32) -> u64 {
+    let seconds = EPOCH_BLOCKS.saturating_mul(TARGET_BLOCK_TIME_SECS);
+    (capacity_mbps as u64)
+        .saturating_mul(seconds)
+        .saturating_mul(125_000)
+        / 8
+}
+
 /// Emission multiplier for an epoch that carried `epoch_bytes`, as a percent.
 ///
 /// Zero demand still pays half the schedule so a young network can attract

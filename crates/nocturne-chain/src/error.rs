@@ -63,6 +63,10 @@ pub enum ChainError {
     Finalized,
     #[error("genesis already initialized")]
     AlreadyInitialized,
+    #[error("boost amount must be greater than zero")]
+    BadBoost,
+    #[error("bid is not well formed")]
+    BadBid,
     #[error("value overflow")]
     Overflow,
 }

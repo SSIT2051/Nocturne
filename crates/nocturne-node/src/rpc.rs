@@ -8,10 +8,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nocturne_chain::{Chain, SignedTx, Vote};
+use nocturne_chain::{Chain, SignedTx, Tx, TxKind, Vote};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
@@ -35,6 +36,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/account/:address", get(account))
         .route("/v1/relays", get(relays))
         .route("/v1/identity/derive", post(derive_identity))
+        .route("/v1/market", get(market))
+        .route("/v1/auth/unlock", post(unlock))
+        .route("/v1/auth/session", get(session))
+        .route("/v1/auth/lock", post(lock))
+        .route("/v1/tx/boost", post(boost_tx))
+        .route("/v1/tx/bid", post(bid_tx))
         .route("/v1/mempool", get(mempool))
         .route("/v1/tx", post(submit_tx))
         .route("/v1/vote", post(submit_vote))
@@ -238,6 +245,8 @@ struct RelayResponse {
     static_key: String,
     earned: u64,
     registered_at: u64,
+    boosted: u64,
+    boost_multiplier_pct: u64,
 }
 
 async fn relays(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RelayResponse>> {
@@ -255,9 +264,181 @@ async fn relays(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RelayRespon
             static_key: hex::encode(relay.static_key),
             earned: relay.earned,
             registered_at: relay.registered_at,
+            boosted: chain.state.boosted(address),
+            boost_multiplier_pct: chain.state.boost_multiplier_of(address),
         })
         .collect();
     Ok(Json(out))
+}
+
+#[derive(Serialize)]
+struct MarketResponse {
+    clearing_price_per_mb: u64,
+    floor_price_per_mb: u64,
+    demand_mb: u64,
+    supply_mb: u64,
+    bids: u32,
+    epoch: u64,
+    utilisation_pct: u64,
+}
+
+async fn market(State(state): State<Arc<AppState>>) -> ApiResult<MarketResponse> {
+    let chain = state.chain.read().await;
+    let market = &chain.state.market;
+    let utilisation_pct = if market.supply_mb == 0 {
+        0
+    } else {
+        (market.demand_mb.min(market.supply_mb) * 100) / market.supply_mb
+    };
+    Ok(Json(MarketResponse {
+        clearing_price_per_mb: market.clearing_price_per_mb,
+        floor_price_per_mb: nocturne_chain::params::MARKET_FLOOR_PRICE,
+        demand_mb: market.demand_mb,
+        supply_mb: market.supply_mb,
+        bids: market.bids,
+        epoch: market.epoch,
+        utilisation_pct,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UnlockRequest {
+    phrase: String,
+    #[serde(default = "default_account")]
+    account: String,
+}
+
+#[derive(Serialize)]
+struct UnlockResponse {
+    token: String,
+    address: String,
+    expires_at: u64,
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(|token| token.trim().to_string())
+}
+
+async fn unlock(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<UnlockRequest>,
+) -> ApiResult<UnlockResponse> {
+    let (token, session) = state
+        .sessions
+        .unlock(&request.phrase, &request.account)
+        .map_err(bad_request)?;
+    Ok(Json(UnlockResponse {
+        token,
+        address: session.address,
+        expires_at: session.expires_at,
+    }))
+}
+
+async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+    let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
+    let session = state
+        .sessions
+        .describe(&token)
+        .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
+    Ok(Json(json!(session)))
+}
+
+async fn lock(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+    let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
+    let revoked = state.sessions.revoke(&token);
+    Ok(Json(json!({ "status": if revoked { "locked" } else { "unknown" } })))
+}
+
+/// Sign `kind` with the session identity and hand it to the mempool.
+async fn submit_as_session(
+    state: Arc<AppState>,
+    headers: &HeaderMap,
+    kind: TxKind,
+) -> ApiResult<Value> {
+    let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
+    let identity = state
+        .sessions
+        .identity(&token)
+        .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
+    let address = identity.address();
+    let (nonce, fee) = {
+        let chain = state.chain.read().await;
+        let nonce = chain.state.account(&address).map(|a| a.nonce).unwrap_or(0);
+        (nonce, chain.state.base_fee.max(1))
+    };
+    let tx = SignedTx::sign(Tx::new(nonce, fee, kind), &identity);
+    let chain = state.chain.read().await;
+    chain
+        .validate_tx(&tx)
+        .map_err(|e| bad_request(format!("transaction rejected: {e}")))?;
+    drop(chain);
+    let mut pool = state.mempool.write().await;
+    pool.push(tx);
+    Ok(Json(json!({
+        "status": "accepted",
+        "from": address.to_string(),
+        "nonce": nonce,
+        "mempool": pool.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct BoostRequest {
+    relay: String,
+    amount: u64,
+}
+
+async fn boost_tx(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<BoostRequest>,
+) -> ApiResult<Value> {
+    let relay = request
+        .relay
+        .parse()
+        .map_err(|_| bad_request("relay address is not valid"))?;
+    submit_as_session(
+        state,
+        &headers,
+        TxKind::Boost {
+            relay,
+            amount: request.amount,
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct BidRequest {
+    relay: String,
+    price_per_mb: u64,
+    size_mb: u64,
+}
+
+async fn bid_tx(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<BidRequest>,
+) -> ApiResult<Value> {
+    let relay = request
+        .relay
+        .parse()
+        .map_err(|_| bad_request("relay address is not valid"))?;
+    submit_as_session(
+        state,
+        &headers,
+        TxKind::Bid {
+            relay,
+            price_per_mb: request.price_per_mb,
+            size_mb: request.size_mb,
+        },
+    )
+    .await
 }
 
 async fn mempool(State(state): State<Arc<AppState>>) -> ApiResult<usize> {

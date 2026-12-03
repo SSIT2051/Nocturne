@@ -20,6 +20,7 @@ Nocturne is a working prototype, not a hardened product. Read
   │  Nocturne chain (NOCT)                 │
   │  stake · registry · rewards · finality │
   └────────────────────────────────────────┘
+
 ```
 
 ## Why another tunnel
@@ -29,12 +30,16 @@ incentive for exits. Nocturne tries a third position:
 
 - **No account, no logs.** Identities are Ed25519 keypairs. The relay learns an
   address and a session, never a name.
+
 - **Paid in proportion to work.** Relays earn NOCT for bytes they actually
   forward, proven by receipts both sides sign.
+
 - **Verifiable, not advertised.** Relay keys and prices live on chain. A client
   pins the key it got from the registry, so a swapped relay is detected.
+
 - **Boring cryptography.** X25519, Ed25519, HKDF-SHA256, ChaCha20-Poly1305 and
   BLAKE3 from well-reviewed Rust implementations. No custom primitives.
+
 - **One codebase, every platform.** The same Rust core powers the CLI, the
   desktop shell, and (via WebAssembly) the browser extension.
 
@@ -56,10 +61,12 @@ incentive for exits. Nocturne tries a third position:
 ## Quickstart
 
 ```bash
+
 # 1. Build
 cargo build --release
 
 # 2. Start a complete local network:
+
 #    three validators, one relay, one SOCKS5 front end, one RPC endpoint.
 ./target/release/nocturne devnet
 
@@ -68,6 +75,7 @@ curl --socks5-hostname 127.0.0.1:1080 https://example.com
 
 # 4. Watch the chain
 curl -s http://127.0.0.1:8545/v1/status | jq
+
 ```
 
 `devnet` prints the generated keys. Everything lives in `./data/devnet`; delete
@@ -79,6 +87,7 @@ that directory to start over.
 cd web
 npm install
 npm run dev      # http://localhost:3000
+
 ```
 
 The interface reads `http://127.0.0.1:8545` and falls back to clearly labelled
@@ -87,6 +96,7 @@ sample data when no node is running.
 ### Run the pieces by hand
 
 ```bash
+
 # Identities
 nocturne keygen                       # prints an Ed25519 seed and X25519 seed
 
@@ -104,6 +114,7 @@ nocturne socks \
   --relay 203.0.113.10:9000 \
   --relay-identity <ed25519 hex from /v1/relays> \
   --relay-static   <x25519 hex from /v1/relays>
+
 ```
 
 ## How a session works
@@ -153,10 +164,13 @@ Full detail: [`docs/tokenomics.md`](docs/tokenomics.md).
 
 - A passive ISP or Wi-Fi operator seeing which sites you visit.
 - A relay reading your traffic: it sees ciphertext and a destination host.
+
 - A relay lying about how many bytes it forwarded: it cannot produce your
   signature.
+
 - A client lying about usage: it cannot produce the relay's signature.
 - A relay substituting its key: clients pin the key from the registry.
+
 - Replay of a receipt on another chain or in another epoch.
 - Double signing by a validator: stake is slashed to zero.
 
@@ -164,8 +178,10 @@ Full detail: [`docs/tokenomics.md`](docs/tokenomics.md).
 
 - A global passive adversary correlating both ends of a session.
 - A compromised endpoint, browser or operating system.
+
 - A malicious relay that also controls the destination server.
 - Traffic analysis of timing and volume.
+
 - Anyone who has your seed.
 
 Full detail: [`docs/threat-model.md`](docs/threat-model.md).
@@ -184,6 +200,7 @@ web/                 Next.js interface (static export)
 extension/           Manifest V3 browser extension
 apps/desktop/        Tauri 2 desktop shell
 docs/                protocol, threat model, tokenomics
+
 ```
 
 ## Development
@@ -195,6 +212,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
 
 cd web && npm install && npm run build    # static export in web/out
+
 ```
 
 The ledger and the tunnel are tested end to end: `crates/nocturne-chain/tests/ledger.rs`
@@ -205,13 +223,35 @@ relay, a SOCKS5 client and an echo server over real sockets.
 
 ```
 nocturne devnet
+
 #   SOCKS5 proxy   socks5://127.0.0.1:1080
+
 #   HTTP proxy     http://127.0.0.1:8080
+
 ```
 
 The HTTP front end speaks `CONNECT`, which every browser understands, so nothing
 has to be installed to browse through a relay. Both front ends share the same
 session code, so accounting and receipts are identical.
+
+## Boosting and the market
+
+Two things make the token do work rather than sit in a wallet:
+
+* **Boost.** Lock NOCT behind a relay and its selection weight rises, up to 4x.
+  Boosters earn 40% of the extra revenue they create, paid from the relay's own
+  receipts and capped so a boost can never take more than half.
+
+* **Market.** Users bid a price ceiling per mebibyte; every block the chain
+  clears those bids against advertised capacity at a single uniform price. No
+  demand means the floor, scarce capacity means a higher price, and `/v1/market`
+  reports what it cleared at.
+
+## Unlock
+
+`POST /v1/auth/unlock` takes four words, derives the key on the local node and
+returns an hour long token. The browser tab holds the token, never the key, and
+`/v1/tx/boost` and `/v1/tx/bid` sign on the user's behalf.
 
 ## Status
 
@@ -220,8 +260,10 @@ Prototype. Specifically:
 - No external security audit of the protocol, the handshake or the ledger.
 - The chain is single-process consensus with an in-memory mempool; there is no
   peer-to-peer gossip layer yet, so a public network would need one.
+
 - The relay registry trusts the endpoint a relay advertises.
 - The browser extension needs the local daemon; it does not tunnel on its own.
+
 - The Tauri 2 shell in `apps/desktop` targets Linux, macOS, Windows and Android
   from one project, but no installer or APK has been built in this environment.
   See `docs/platforms.md` for the build matrix and what is verified.

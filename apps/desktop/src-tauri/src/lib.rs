@@ -12,20 +12,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nocturne_crypto::{Identity, StaticKey};
-use nocturne_tunnel::{serve_socks, ClientConfig};
+use nocturne_tunnel::{serve_socks, ClientConfig, Receipt};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+
 
 const RPC: &str = "http://127.0.0.1:8545";
 const SOCKS_ADDR: &str = "127.0.0.1:1080";
 
 #[derive(Default)]
 struct TunnelState {
-    task: Mutex<Option<JoinHandle<()>>>,
+    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     identity: Mutex<Option<Identity>>,
+    running: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -107,7 +108,7 @@ async fn start_tunnel(
     let listener = TcpListener::bind(SOCKS_ADDR)
         .await
         .map_err(|e| format!("cannot bind {SOCKS_ADDR}: {e}"))?;
-    let (tx, mut rx) = mpsc::channel(64);
+    let (tx, mut rx) = mpsc::channel::<Receipt>(64);
     let task = tauri::async_runtime::spawn(async move {
         tokio::spawn(async move {
             while let Some(receipt) = rx.recv().await {
@@ -122,6 +123,9 @@ async fn start_tunnel(
     });
 
     *state.task.lock().map_err(|_| "state poisoned")? = Some(task);
+    state
+        .running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     *state.identity.lock().map_err(|_| "state poisoned")? = Some(identity.clone());
 
     Ok(TunnelInfo {
@@ -138,18 +142,15 @@ fn stop_tunnel(state: State<'_, TunnelState>) -> Result<(), String> {
     if let Some(task) = guard.take() {
         task.abort();
     }
+    state
+        .running
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 #[tauri::command]
 fn tunnel_status(state: State<'_, TunnelState>) -> Result<serde_json::Value, String> {
-    let running = state
-        .task
-        .lock()
-        .map_err(|_| "state poisoned")?
-        .as_ref()
-        .map(|task| !task.is_finished())
-        .unwrap_or(false);
+    let running = state.running.load(std::sync::atomic::Ordering::SeqCst);
     let address = state
         .identity
         .lock()
