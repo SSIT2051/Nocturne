@@ -83,7 +83,7 @@ jobs:
         working-directory: target/release/bundle/appimage
         run: |
           set -euo pipefail
-          VERSION="$(node -p "require('./../../../web/package.json').version")"
+          VERSION="$(node -p "require(process.env.GITHUB_WORKSPACE + '/apps/desktop/src-tauri/tauri.conf.json').version")"
           tar -C squashfs-root -czf "Nocturne_${VERSION}_linux-x86_64.tar.gz" .
           ls -lh ./*.tar.gz
 
