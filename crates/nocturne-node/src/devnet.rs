@@ -20,6 +20,8 @@ pub struct DevnetOptions {
     pub relay: SocketAddr,
     /// SOCKS5 bind address.
     pub socks: SocketAddr,
+    /// HTTP proxy bind address. `None` disables it.
+    pub http: Option<SocketAddr>,
     /// Seconds between blocks.
     pub block_time: u64,
     /// Directory for the chain file.
@@ -105,8 +107,9 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         opts.price_per_mb,
         rpc_url.clone(),
     ));
-    tokio::spawn(socks_node::run(
+    tokio::spawn(socks_node::run_with_http(
         opts.socks,
+        opts.http,
         opts.relay,
         relay_identity.public_key(),
         relay_static.public_key(),
@@ -119,6 +122,9 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     println!("  ────────────────────────────────────────────────────────────");
     println!("  RPC              http://{}", opts.rpc);
     println!("  SOCKS5 proxy     socks5://{}", opts.socks);
+    if let Some(http) = opts.http {
+        println!("  HTTP proxy       http://{http}");
+    }
     println!("  Relay endpoint   {}", opts.relay);
     println!("  Relay address    {}", relay_identity.address());
     println!(

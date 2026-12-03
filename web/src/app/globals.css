@@ -2,13 +2,36 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Two themes, one set of token names. Dark is the default. */
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto,
     "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
     monospace;
-  --violet: 139 92 246;
-  --cyan: 34 211 238;
+
+  --ink-950: 8 8 10;
+  --ink-900: 12 12 15;
+  --ink-850: 17 17 21;
+  --ink-800: 23 23 28;
+  --ink-700: 33 33 39;
+  --fg: 233 233 238;
+  --accent-400: 122 162 255;
+  --accent-500: 79 134 247;
+  --accent-600: 48 111 235;
+  --panel-shadow: none;
+}
+
+[data-theme="light"] {
+  --ink-950: 255 255 255;
+  --ink-900: 255 255 255;
+  --ink-850: 255 255 255;
+  --ink-800: 250 250 251;
+  --ink-700: 243 244 246;
+  --fg: 17 19 23;
+  --accent-400: 59 130 246;
+  --accent-500: 37 99 235;
+  --accent-600: 29 78 216;
+  --panel-shadow: 0 1px 2px rgba(16, 18, 22, 0.06);
 }
 
 * {
@@ -18,38 +41,18 @@
 
 html,
 body {
-  background-color: #07070b;
-  color: #e8e8f4;
+  background-color: rgb(var(--ink-950));
+  color: rgb(var(--fg));
 }
 
 body {
   min-height: 100vh;
-  background-image:
-    radial-gradient(1100px 520px at 82% -8%, rgba(124, 58, 237, 0.18), transparent 62%),
-    radial-gradient(900px 480px at -12% 108%, rgba(34, 211, 238, 0.08), transparent 60%),
-    linear-gradient(180deg, #07070b 0%, #08080d 100%);
-  background-attachment: fixed;
-}
-
-/* Faint grid, visible only on large surfaces. */
-.grid-overlay::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at 50% 0%, black 30%, transparent 75%);
 }
 
 ::selection {
-  background: rgba(139, 92, 246, 0.35);
-  color: #fff;
+  background: rgb(var(--accent-500) / 0.25);
 }
 
-/* Scrollbars */
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -58,71 +61,68 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 999px;
+  background: rgb(var(--fg) / 0.14);
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgb(var(--fg) / 0.24);
   background-clip: content-box;
 }
 
 @layer components {
   .panel {
-    @apply relative rounded-2xl border border-white/[0.06] bg-ink-850/70 shadow-panel backdrop-blur-xl;
+    @apply relative rounded-lg border border-fg/[0.09] bg-ink-850;
+    box-shadow: var(--panel-shadow);
   }
 
   .panel-hover {
-    @apply transition-all duration-300 hover:border-white/[0.12] hover:bg-ink-800/70;
+    @apply transition-colors duration-150 hover:border-fg/20;
   }
 
   .chip {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium tracking-wide text-white/60;
+    @apply inline-flex items-center gap-1.5 rounded border border-fg/10 bg-fg/[0.03] px-2 py-0.5 text-[11px] font-medium text-fg/60;
   }
 
   .nav-item {
-    @apply flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-white/55 transition-colors hover:bg-white/[0.04] hover:text-white/90;
+    @apply flex items-center gap-3 rounded px-3 py-2 text-sm font-medium text-fg/60 transition-colors hover:bg-fg/[0.05] hover:text-fg;
   }
 
   .nav-item-active {
-    @apply bg-white/[0.06] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)];
+    @apply bg-fg/[0.07] text-fg;
   }
 
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex select-none items-center justify-center gap-2 rounded px-3.5 py-2 text-sm font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .btn-primary {
-    @apply btn bg-gradient-to-b from-violet-500 to-violet-600 text-white shadow-[0_10px_30px_-10px_rgba(124,58,237,0.9)] hover:from-violet-400 hover:to-violet-500 active:scale-[0.99];
+    @apply btn bg-violet-500 text-white hover:bg-violet-600;
   }
 
   .btn-ghost {
-    @apply btn border border-white/[0.08] bg-white/[0.02] text-white/75 hover:border-white/[0.16] hover:bg-white/[0.05] hover:text-white;
+    @apply btn border border-fg/15 text-fg/80 hover:border-fg/30 hover:bg-fg/[0.04] hover:text-fg;
   }
 
   .stat-label {
-    @apply text-[11px] font-medium uppercase tracking-[0.14em] text-white/35;
+    @apply text-[11px] font-medium uppercase tracking-[0.12em] text-fg/45;
   }
 
   .stat-value {
-    @apply font-mono text-2xl font-semibold tabular-nums text-white;
+    @apply font-mono text-[22px] font-semibold tabular-nums text-fg;
   }
 
   .divider {
-    @apply h-px w-full bg-gradient-to-r from-transparent via-white/[0.08] to-transparent;
+    @apply h-px w-full bg-fg/[0.08];
   }
 }
 
 .text-gradient {
-  background: linear-gradient(100deg, #ffffff 10%, #c4b5fd 55%, #67e8f9 95%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: rgb(var(--fg));
 }
 
 .ring-glow {
-  filter: drop-shadow(0 0 12px rgba(139, 92, 246, 0.55));
+  filter: none;
 }
 
 .mono {
@@ -131,21 +131,14 @@ body {
 }
 
 .skeleton {
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.03) 25%,
-    rgba(255, 255, 255, 0.07) 37%,
-    rgba(255, 255, 255, 0.03) 63%
-  );
-  background-size: 400% 100%;
-  animation: shimmer 1.6s linear infinite;
+  background: rgb(var(--fg) / 0.06);
 }
 
 @keyframes shimmer {
   0% {
-    background-position: 100% 0;
+    opacity: 0.5;
   }
   100% {
-    background-position: -100% 0;
+    opacity: 1;
   }
 }

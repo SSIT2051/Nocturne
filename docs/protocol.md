@@ -163,3 +163,28 @@ proposer       += reward * 80% + fees
 ```
 
 Fees are not burned. Burned supply comes only from slashing.
+
+## Two front ends, one tunnel
+
+A browser cannot speak SOCKS5 without an extension, and forcing people to install
+a system proxy is how private networks lose users. So the client listens twice:
+
+* `nocturne socks` binds SOCKS5 on `127.0.0.1:1080` for apps that support it.
+* The same process binds an HTTP proxy on `127.0.0.1:8080` and speaks `CONNECT`,
+  which every browser understands.
+
+Both hand the socket to the same `Session`, so accounting, receipts and relay
+selection are identical. The HTTP front end only accepts `CONNECT`; it does not
+rewrite plain HTTP, because rewriting means the proxy can read and alter pages.
+
+## Logging in with a phrase
+
+An identity is 32 bytes, and asking people to back up a hex string is asking
+them to lose it. `nocturne keygen --phrase` derives both the signing key and the
+X25519 static key with Argon2id (64 MiB, 3 passes) from words the user already
+remembers, domain-separated per account name.
+
+Nothing is stored: the same words produce the same address on any device, and
+the node exposes `/v1/identity/derive` for the web UI to preview an address
+before the user commits. The trade-off is honest - a weak phrase is a weak key,
+which is why the minimum is 12 characters and the UI asks for four random words.

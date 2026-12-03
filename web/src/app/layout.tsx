@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  colorScheme: "dark",
+  colorScheme: "dark light",
 };
 
 export default function RootLayout({
@@ -21,7 +21,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `try{var t=localStorage.getItem("nocturne-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark"}catch(e){}`,
+        }}
+      />
       <body className="font-sans antialiased">
         <ConnectionProvider>{children}</ConnectionProvider>
       </body>

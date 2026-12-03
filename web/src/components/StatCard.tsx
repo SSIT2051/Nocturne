@@ -14,10 +14,10 @@ export function StatCard({
   accent?: "violet" | "cyan" | "emerald" | "amber";
 }) {
   const accents: Record<string, string> = {
-    violet: "text-violet-300 bg-violet-500/10 border-violet-400/20",
-    cyan: "text-cyan-300 bg-cyan-500/10 border-cyan-400/20",
+    violet: "text-violet-400 bg-violet-500/10 border-violet-400/20",
+    cyan: "text-emerald-500 bg-emerald-500/10 border-emerald-500/20",
     emerald: "text-emerald-300 bg-emerald-500/10 border-emerald-400/20",
-    amber: "text-amber-300 bg-amber-500/10 border-amber-400/20",
+    amber: "text-amber-600 bg-amber-500/10 border-amber-500/30",
   };
 
   return (
@@ -30,10 +30,10 @@ export function StatCard({
           <Icon size={14} />
         </span>
       </div>
-      <div className="mt-3 font-mono text-[22px] font-semibold leading-none tabular-nums text-white">
+      <div className="mt-3 font-mono text-[22px] font-semibold leading-none tabular-nums text-fg">
         {value}
       </div>
-      {hint && <div className="mt-2 text-[11px] text-white/35">{hint}</div>}
+      {hint && <div className="mt-2 text-[11px] text-fg/35">{hint}</div>}
     </div>
   );
 }

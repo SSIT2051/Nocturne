@@ -78,21 +78,21 @@ export default function OverviewPage() {
           <div className="panel p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-sm font-semibold text-white">Throughput</div>
-                <div className="text-[11px] text-white/35">last 60 seconds</div>
+                <div className="text-sm font-semibold text-fg">Throughput</div>
+                <div className="text-[11px] text-fg/35">last 60 seconds</div>
               </div>
               <div className="flex items-center gap-4 text-[11px]">
-                <span className="flex items-center gap-1.5 text-white/50">
+                <span className="flex items-center gap-1.5 text-fg/50">
                   <span className="h-1.5 w-4 rounded-full bg-violet-400" />
                   download
-                  <span className="mono text-white/80">
+                  <span className="mono text-fg/80">
                     {connected ? formatRate(stats.down) : "idle"}
                   </span>
                 </span>
-                <span className="flex items-center gap-1.5 text-white/50">
-                  <span className="h-1.5 w-4 rounded-full bg-cyan-400" />
+                <span className="flex items-center gap-1.5 text-fg/50">
+                  <span className="h-1.5 w-4 rounded-full bg-emerald-500" />
                   upload
-                  <span className="mono text-white/80">
+                  <span className="mono text-fg/80">
                     {connected ? formatRate(stats.up) : "idle"}
                   </span>
                 </span>
@@ -101,7 +101,7 @@ export default function OverviewPage() {
             <div className="mt-4">
               <Sparkline samples={samples} />
             </div>
-            <div className="mt-3 flex items-center justify-between border-t border-white/[0.05] pt-3 text-[11px] text-white/35">
+            <div className="mt-3 flex items-center justify-between border-t border-fg/[0.05] pt-3 text-[11px] text-fg/35">
               <span className="mono">
                 ↓ {formatRate(connected ? stats.down : 0)} · ↑{" "}
                 {formatRate(connected ? stats.up : 0)}
@@ -131,11 +131,11 @@ export default function OverviewPage() {
               },
             ].map((item) => (
               <div key={item.title} className="panel p-4">
-                <item.icon size={18} className="text-violet-300" />
-                <div className="mt-2.5 text-[13px] font-semibold text-white">
+                <item.icon size={18} className="text-violet-400" />
+                <div className="mt-2.5 text-[13px] font-semibold text-fg">
                   {item.title}
                 </div>
-                <p className="mt-1 text-[12px] leading-relaxed text-white/40">
+                <p className="mt-1 text-[12px] leading-relaxed text-fg/40">
                   {item.body}
                 </p>
               </div>
@@ -145,18 +145,18 @@ export default function OverviewPage() {
 
         <div className="space-y-5">
           <div className="panel relative overflow-hidden p-5">
-            <div className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-violet-600/20 blur-2xl" />
+            
             <div className="relative flex items-start justify-between">
               <div>
                 <div className="stat-label">Your balance</div>
                 <div className="mt-2 flex items-baseline gap-1.5">
-                  <span className="font-mono text-[30px] font-semibold leading-none text-white">
+                  <span className="font-mono text-[30px] font-semibold leading-none text-fg">
                     {formatNoct(account.balance)}
                   </span>
-                  <span className="text-xs font-medium text-white/40">NOCT</span>
+                  <span className="text-xs font-medium text-fg/40">NOCT</span>
                 </div>
               </div>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-400/20 bg-violet-500/10 text-violet-300">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-400/20 bg-violet-500/10 text-violet-400">
                 <Coins size={15} />
               </span>
             </div>
@@ -167,13 +167,13 @@ export default function OverviewPage() {
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-xl border border-white/[0.05] bg-black/20 p-3">
+              <div className="rounded-md border border-fg/[0.05] bg-black/20 p-3">
                 <div className="stat-label">Relayed</div>
-                <div className="mt-1 font-mono text-sm text-white">3.42 TB</div>
+                <div className="mt-1 font-mono text-sm text-fg">3.42 TB</div>
               </div>
-              <div className="rounded-xl border border-white/[0.05] bg-black/20 p-3">
+              <div className="rounded-md border border-fg/[0.05] bg-black/20 p-3">
                 <div className="stat-label">Claims</div>
-                <div className="mt-1 font-mono text-sm text-white">128</div>
+                <div className="mt-1 font-mono text-sm text-fg">128</div>
               </div>
             </div>
 
@@ -181,37 +181,37 @@ export default function OverviewPage() {
               Claim rewards
               <ArrowRight size={15} />
             </Link>
-            <p className="mt-2.5 text-center text-[10.5px] text-white/30">
+            <p className="mt-2.5 text-center text-[10.5px] text-fg/30">
               claims require a countersigned receipt
             </p>
           </div>
 
           <div className="panel p-5">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-white">Recent blocks</div>
+              <div className="text-sm font-semibold text-fg">Recent blocks</div>
               <span className="chip">{live ? "live" : "preview"}</span>
             </div>
-            <div className="mt-3 divide-y divide-white/[0.05]">
+            <div className="mt-3 divide-y divide-fg/[0.05]">
               {blocks.slice(0, 6).map((block) => (
                 <Link
                   key={block.height}
                   href="/explorer/"
-                  className="flex items-center justify-between py-2.5 text-[12px] transition-colors hover:text-white"
+                  className="flex items-center justify-between py-2.5 text-[12px] transition-colors hover:text-fg"
                 >
                   <div className="flex items-center gap-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-md border border-white/[0.06] bg-white/[0.02] text-white/40">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-md border border-fg/[0.06] bg-fg/[0.02] text-fg/40">
                       <Cpu size={12} />
                     </span>
                     <div>
-                      <div className="mono text-white/85">
+                      <div className="mono text-fg/85">
                         #{formatNumber(block.height)}
                       </div>
-                      <div className="mono text-[10px] text-white/30">
+                      <div className="mono text-[10px] text-fg/30">
                         {block.txs} tx · {shortAddress(block.proposer, 8, 4)}
                       </div>
                     </div>
                   </div>
-                  <span className="text-[10.5px] text-white/30">
+                  <span className="text-[10.5px] text-fg/30">
                     {timeAgo(block.timestamp)}
                   </span>
                 </Link>
@@ -220,8 +220,8 @@ export default function OverviewPage() {
           </div>
 
           <div className="panel p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
-              <Zap size={15} className="text-amber-300" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-fg">
+              <Zap size={15} className="text-amber-600" />
               Network health
             </div>
             <div className="mt-3 space-y-2.5">
@@ -231,20 +231,20 @@ export default function OverviewPage() {
                 { label: "Stake ratio", value: "91.7%", pct: 92 },
               ].map((row) => (
                 <div key={row.label}>
-                  <div className="flex justify-between text-[11px] text-white/45">
+                  <div className="flex justify-between text-[11px] text-fg/45">
                     <span>{row.label}</span>
-                    <span className="mono text-white/70">{row.value}</span>
+                    <span className="mono text-fg/70">{row.value}</span>
                   </div>
-                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-fg/[0.06]">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400"
+                      className="h-full rounded-full"
                       style={{ width: `${row.pct}%` }}
                     />
                   </div>
                 </div>
               ))}
             </div>
-            <div className="mt-4 flex items-center gap-2 text-[11px] text-white/30">
+            <div className="mt-4 flex items-center gap-2 text-[11px] text-fg/30">
               <Globe2 size={12} />
               {status.validators} validators · {status.relays} relays
               <Download size={12} className="ml-auto" />

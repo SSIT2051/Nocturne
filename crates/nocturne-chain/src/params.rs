@@ -22,6 +22,19 @@ pub const RELAY_REWARD_SHARE_PCT: u64 = 20;
 /// Intended seconds between blocks on a public network.
 pub const TARGET_BLOCK_TIME_SECS: u64 = 12;
 
+/// Bytes a healthy epoch should carry, used to scale emission to demand.
+/// 1 TiB per epoch (~1 GB per minute) is the target the schedule is tuned for.
+pub const DEMAND_TARGET_BYTES: u64 = 1_099_511_627_776;
+
+/// Emission floor, as a percentage of the halving schedule.
+pub const EMISSION_MIN_PCT: u64 = 50;
+/// Emission ceiling, as a percentage of the halving schedule.
+pub const EMISSION_MAX_PCT: u64 = 300;
+/// Block fullness above which the base fee rises.
+pub const BASE_FEE_TRIGGER_PCT: u64 = 50;
+/// Base fee growth per congested block, in eighths.
+pub const BASE_FEE_STEP_EIGHTHS: u64 = 8;
+
 /// Blocks per reward epoch (used to bound receipt claims).
 pub const EPOCH_BLOCKS: u64 = 7_200;
 
@@ -42,6 +55,34 @@ pub const MIN_RELAY_PRICE: u64 = 1;
 pub const MAX_RELAY_PRICE: u64 = 10_000_000;
 /// Most a single relay may claim in one epoch.
 pub const MAX_CLAIM_PER_EPOCH: u64 = 1_000 * UNITS_PER_TOKEN;
+
+/// Emission multiplier for an epoch that carried `epoch_bytes`, as a percent.
+///
+/// Zero demand still pays half the schedule so a young network can attract
+/// relays; full demand pays triple, which pulls capacity in when it is scarce.
+pub fn emission_pct(epoch_bytes: u64) -> u64 {
+    let used = epoch_bytes.min(DEMAND_TARGET_BYTES) as u128;
+    let utilisation = used * 100 / DEMAND_TARGET_BYTES as u128;
+    let span = (EMISSION_MAX_PCT - EMISSION_MIN_PCT) as u128;
+    (EMISSION_MIN_PCT as u128 + span * utilisation / 100) as u64
+}
+
+/// Reward actually minted at `height` given measured demand.
+pub fn emission_at(height: u64, epoch_bytes: u64) -> u64 {
+    (block_reward(height) as u128 * emission_pct(epoch_bytes) as u128 / 100) as u64
+}
+
+/// Next base fee given the current one and how full the last block was.
+pub fn next_base_fee(current: u64, fullness_pct: u64) -> u64 {
+    let step = (current / BASE_FEE_STEP_EIGHTHS).max(1);
+    if fullness_pct > BASE_FEE_TRIGGER_PCT {
+        current.saturating_add(step)
+    } else if current > 0 {
+        current.saturating_sub(step)
+    } else {
+        0
+    }
+}
 
 /// Block reward at `height`, before the supply cap is applied.
 pub fn block_reward(height: u64) -> u64 {

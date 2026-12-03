@@ -450,3 +450,66 @@ fn state_is_deterministic_across_replicas() {
     assert_eq!(a.chain.state.state_root(), b.state.state_root());
     assert_eq!(a.chain.head().hash(), b.head().hash());
 }
+
+#[test]
+fn emission_scales_with_measured_demand() {
+    use nocturne_chain::params::{
+        emission_pct, DEMAND_TARGET_BYTES, EMISSION_MAX_PCT, EMISSION_MIN_PCT,
+    };
+
+    assert_eq!(emission_pct(0), EMISSION_MIN_PCT);
+    assert_eq!(emission_pct(DEMAND_TARGET_BYTES), EMISSION_MAX_PCT);
+    assert_eq!(emission_pct(DEMAND_TARGET_BYTES * 10), EMISSION_MAX_PCT);
+
+    let mid = emission_pct(DEMAND_TARGET_BYTES / 2);
+    assert!(mid > EMISSION_MIN_PCT && mid < EMISSION_MAX_PCT);
+}
+
+#[test]
+fn base_fee_tracks_block_fullness() {
+    use nocturne_chain::params::next_base_fee;
+
+    // Idle network: stays at zero, so a fee-free transaction is still valid.
+    assert_eq!(next_base_fee(0, 0), 0);
+
+    // Congestion starts charging, and repeated congestion compounds.
+    let mut fee = 0;
+    for _ in 0..10 {
+        fee = next_base_fee(fee, 100);
+    }
+    assert!(fee >= 10);
+
+    // Relief brings it back down.
+    for _ in 0..200 {
+        fee = next_base_fee(fee, 0);
+    }
+    assert_eq!(fee, 0);
+}
+
+#[test]
+fn base_fee_is_burned_not_paid_out() {
+    let mut f = fixture();
+    f.chain.state.base_fee = 500;
+    let supply_before = f.chain.state.total_supply;
+    let before_burned = f.chain.state.burned;
+
+    let tx = SignedTx::sign(transfer(f.relay.address(), 1_000, 0, 2_000), &f.user);
+    f.chain.state.apply_tx(&tx).unwrap();
+
+    assert_eq!(f.chain.state.burned, before_burned + 500);
+    assert_eq!(f.chain.state.fee_pool, 1_500);
+    assert_eq!(f.chain.state.total_supply, supply_before);
+}
+
+#[test]
+fn an_epoch_of_traffic_raises_emission() {
+    let mut f = fixture();
+    let height = f.chain.state.height + 1;
+    let idle = nocturne_chain::params::emission_at(height, f.chain.state.demand_bytes(height));
+
+    f.chain.state.epoch_index = nocturne_chain::params::epoch_of(height);
+    f.chain.state.epoch_bytes = nocturne_chain::params::DEMAND_TARGET_BYTES;
+    let busy = nocturne_chain::params::emission_at(height, f.chain.state.demand_bytes(height));
+
+    assert!(busy > idle, "demand should raise the reward, not lower it");
+}

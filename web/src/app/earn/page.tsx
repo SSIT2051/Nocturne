@@ -85,12 +85,12 @@ export default function EarnPage() {
             <div>
               <div className="stat-label">Claimable now</div>
               <div className="mt-2 flex items-baseline gap-2">
-                <span className="font-mono text-[40px] font-semibold leading-none text-white">
+                <span className="font-mono text-[40px] font-semibold leading-none text-fg">
                   {formatNoct(pending)}
                 </span>
-                <span className="text-sm font-medium text-white/40">NOCT</span>
+                <span className="text-sm font-medium text-fg/40">NOCT</span>
               </div>
-              <p className="mt-3 max-w-[42ch] text-[12.5px] leading-relaxed text-white/40">
+              <p className="mt-3 max-w-[42ch] text-[12.5px] leading-relaxed text-fg/40">
                 Claims settle from the reward pool. Each receipt is single use and
                 capped per relay per epoch, so the pool cannot be drained by replay.
               </p>
@@ -113,7 +113,7 @@ export default function EarnPage() {
                   </>
                 )}
               </button>
-              <span className="text-center text-[10.5px] text-white/30">
+              <span className="text-center text-[10.5px] text-fg/30">
                 {claimed ? "awaiting next block" : "no fee to claim"}
               </span>
             </div>
@@ -127,10 +127,10 @@ export default function EarnPage() {
             ].map((item) => (
               <div
                 key={item.label}
-                className="rounded-xl border border-white/[0.05] bg-black/20 p-3"
+                className="rounded-md border border-fg/[0.05] bg-black/20 p-3"
               >
                 <div className="stat-label">{item.label}</div>
-                <div className="mono mt-1.5 text-[15px] text-white">
+                <div className="mono mt-1.5 text-[15px] text-fg">
                   {item.value}
                 </div>
               </div>
@@ -139,29 +139,29 @@ export default function EarnPage() {
         </div>
 
         <div className="panel p-6">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Lock size={15} className="text-violet-300" />
+          <div className="flex items-center gap-2 text-sm font-semibold text-fg">
+            <Lock size={15} className="text-violet-400" />
             Stake
           </div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-white/40">
+          <p className="mt-1.5 text-[12px] leading-relaxed text-fg/40">
             Validators need 10,000 NOCT. Relays need 1,000 NOCT. Unstaking takes
             100 blocks to unbond.
           </p>
           <div className="mt-4 space-y-2.5">
             <div className="flex justify-between text-[12px]">
-              <span className="text-white/40">Active stake</span>
-              <span className="mono text-white">
+              <span className="text-fg/40">Active stake</span>
+              <span className="mono text-fg">
                 {formatNoct(account.stake, 0)} NOCT
               </span>
             </div>
             <div className="flex justify-between text-[12px]">
-              <span className="text-white/40">Unbonding</span>
-              <span className="mono text-white">
+              <span className="text-fg/40">Unbonding</span>
+              <span className="mono text-fg">
                 {formatNoct(account.unbonding, 0)} NOCT
               </span>
             </div>
             <div className="flex justify-between text-[12px]">
-              <span className="text-white/40">Status</span>
+              <span className="text-fg/40">Status</span>
               <span className="chip border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
                 validator
               </span>
@@ -172,14 +172,14 @@ export default function EarnPage() {
       </div>
 
       <div className="mt-5 panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-white/[0.05] px-5 py-4">
-          <div className="text-sm font-semibold text-white">Recent receipts</div>
+        <div className="flex items-center justify-between border-b border-fg/[0.05] px-5 py-4">
+          <div className="text-sm font-semibold text-fg">Recent receipts</div>
           <span className="chip">{receipts.length} this epoch</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[12px]">
             <thead>
-              <tr className="text-[10.5px] uppercase tracking-[0.14em] text-white/30">
+              <tr className="text-[10.5px] uppercase tracking-[0.14em] text-fg/30">
                 <th className="px-5 py-3 font-medium">Receipt</th>
                 <th className="px-5 py-3 font-medium">Relay</th>
                 <th className="px-5 py-3 font-medium">Bytes</th>
@@ -188,18 +188,18 @@ export default function EarnPage() {
                 <th className="px-5 py-3 font-medium">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.04]">
+            <tbody className="divide-y divide-fg/[0.04]">
               {receipts.map((receipt) => (
-                <tr key={receipt.id} className="transition-colors hover:bg-white/[0.02]">
-                  <td className="mono px-5 py-3 text-white/70">{receipt.id}</td>
-                  <td className="px-5 py-3 text-white/60">{receipt.relay}</td>
-                  <td className="mono px-5 py-3 text-white/60">
+                <tr key={receipt.id} className="transition-colors hover:bg-fg/[0.02]">
+                  <td className="mono px-5 py-3 text-fg/70">{receipt.id}</td>
+                  <td className="px-5 py-3 text-fg/60">{receipt.relay}</td>
+                  <td className="mono px-5 py-3 text-fg/60">
                     {formatBytes(receipt.bytes)}
                   </td>
-                  <td className="mono px-5 py-3 text-white">
+                  <td className="mono px-5 py-3 text-fg">
                     {formatNumber(receipt.amount)}
                   </td>
-                  <td className="px-5 py-3 text-white/35">{timeAgo(receipt.at)}</td>
+                  <td className="px-5 py-3 text-fg/35">{timeAgo(receipt.at)}</td>
                   <td className="px-5 py-3">
                     <span className="chip border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
                       settled
@@ -216,17 +216,17 @@ export default function EarnPage() {
         {STEPS.map((step, index) => (
           <div key={step.title} className="panel p-5">
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-400/20 bg-violet-500/10 text-violet-300">
+              <span className="flex h-9 w-9 items-center justify-center rounded-md border border-violet-400/20 bg-violet-500/10 text-violet-400">
                 <step.icon size={16} />
               </span>
-              <span className="mono text-[11px] text-white/25">
+              <span className="mono text-[11px] text-fg/25">
                 0{index + 1}
               </span>
             </div>
-            <div className="mt-3 text-[13px] font-semibold text-white">
+            <div className="mt-3 text-[13px] font-semibold text-fg">
               {step.title}
             </div>
-            <p className="mt-1 text-[12px] leading-relaxed text-white/40">
+            <p className="mt-1 text-[12px] leading-relaxed text-fg/40">
               {step.body}
             </p>
           </div>
