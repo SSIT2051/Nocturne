@@ -180,7 +180,19 @@ private fun WelcomeStep(onStart: () -> Unit, onRestore: () -> Unit) {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(Modifier.height(26.dp))
+    Spacer(Modifier.height(18.dp))
+    Panel {
+        Text("Free, open source, and yours", style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "No account, no telemetry, no subscription. The source is published, " +
+                "so you can read what runs and rebuild it. Relays are volunteers; " +
+                "the ledger only moves value between people who chose to earn it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(18.dp))
     PrimaryButton("Get started", Modifier.fillMaxWidth(), onClick = onStart)
     Spacer(Modifier.height(10.dp))
     TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
