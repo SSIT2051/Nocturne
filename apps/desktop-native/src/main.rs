@@ -11,6 +11,7 @@ use std::time::Duration;
 use eframe::egui;
 use egui::{Color32, RichText};
 use nocturne_native::engine::{Engine, Shared};
+use nocturne_tunnel::ClientPolicy;
 use nocturne_native::profile::{self, Profile};
 
 const BASE950: Color32 = Color32::from_rgb(0x08, 0x08, 0x0A);
@@ -47,8 +48,9 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        style(&cc.egui_ctx);
         let profile = Profile::load();
+        style(&cc.egui_ctx);
+        apply_theme(&cc.egui_ctx, profile.dark);
         let engine = Engine::new();
         let shared = engine.shared();
         let node_draft = profile.node_url.clone();
@@ -78,11 +80,26 @@ impl App {
         app
     }
 
+    fn policy(&self) -> ClientPolicy {
+        ClientPolicy {
+            bypass: self
+                .profile
+                .bypass
+                .split(',')
+                .map(|entry| entry.trim().to_string())
+                .filter(|entry| !entry.is_empty())
+                .collect(),
+            block_ipv6: self.profile.block_ipv6,
+        }
+    }
+
     fn connect(&mut self) {
+        let policy = self.policy();
         self.engine.connect(
             self.profile.phrase.clone(),
             self.profile.display_name.clone(),
             self.profile.node_url.clone(),
+            policy,
         );
     }
 
@@ -101,7 +118,15 @@ impl App {
 }
 
 fn style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
+    apply_theme(ctx, true);
+}
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     visuals.panel_fill = BASE950;
     visuals.window_fill = BASE850;
     visuals.extreme_bg_color = BASE800;
@@ -611,6 +636,43 @@ impl App {
                     let _ = self.profile.save();
                 }
             });
+        });
+
+        panel(ui, |ui| {
+            eyebrow(ui, "Routing");
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Split tunnelling: comma separated hosts that skip the relay.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            let mut bypass = self.profile.bypass.clone();
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut bypass)
+                        .desired_width(360.0)
+                        .hint_text("bank.example, *.corp.internal"),
+                )
+                .changed()
+            {
+                self.profile.bypass = bypass;
+                let _ = self.profile.save();
+            }
+            ui.add_space(6.0);
+            let mut block_ipv6 = self.profile.block_ipv6;
+            if ui
+                .checkbox(&mut block_ipv6, "Refuse IPv6 destinations (leak protection)")
+                .changed()
+            {
+                self.profile.block_ipv6 = block_ipv6;
+                let _ = self.profile.save();
+            }
+            let mut dark = self.profile.dark;
+            if ui.checkbox(&mut dark, "Dark interface").changed() {
+                self.profile.dark = dark;
+                let _ = self.profile.save();
+                apply_theme(ui.ctx(), dark);
+            }
         });
 
         panel(ui, |ui| {

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use nocturne_crypto::{identity_from_phrase, static_key_from_phrase, Identity, StaticKey};
 use nocturne_tunnel::{
-    serve_relay, serve_socks, ClientConfig, Receipt, RelayConfig, RelaySnapshot, RelayStats,
+    serve_relay, serve_socks_with, ClientConfig, ClientPolicy, Receipt, RelayConfig,
+    RelaySnapshot, RelayStats,
 };
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -105,6 +106,7 @@ async fn run_tunnel(
     identity: Identity,
     static_key: StaticKey,
     relay: Relay,
+    policy: ClientPolicy,
     shared: Arc<Mutex<Shared>>,
 ) {
     let cfg = match build_client(&identity, &static_key, &relay) {
@@ -151,7 +153,7 @@ async fn run_tunnel(
         }
     });
 
-    let _ = serve_socks(listener, cfg, tx).await;
+    let _ = serve_socks_with(listener, cfg, Arc::new(policy), tx).await;
     shared.lock().unwrap().tunnel = None;
 }
 
@@ -194,7 +196,13 @@ impl Engine {
     ///
     /// Split from [`Engine::connect`] so the tunnel path can be exercised
     /// without an HTTP node in the loop.
-    pub fn connect_to_relay(&mut self, phrase: String, account: String, relay: Relay) {
+    pub fn connect_to_relay(
+        &mut self,
+        phrase: String,
+        account: String,
+        relay: Relay,
+        policy: ClientPolicy,
+    ) {
         let (identity, static_key) = match parse_identity(&phrase, &account) {
             Ok(keys) => keys,
             Err(e) => {
@@ -206,12 +214,18 @@ impl Engine {
         let shared = self.shared.clone();
         let handle = self
             .rt
-            .spawn(async move { run_tunnel(identity, static_key, relay, shared).await });
+            .spawn(async move { run_tunnel(identity, static_key, relay, policy, shared).await });
         self.tunnel = Some(handle.abort_handle());
     }
 
     /// Discover the cheapest relay on a node, then start the front end.
-    pub fn connect(&mut self, phrase: String, account: String, node_url: String) {
+    pub fn connect(
+        &mut self,
+        phrase: String,
+        account: String,
+        node_url: String,
+        policy: ClientPolicy,
+    ) {
         let (identity, static_key) = match parse_identity(&phrase, &account) {
             Ok(keys) => keys,
             Err(e) => {
@@ -239,7 +253,7 @@ impl Engine {
                 return;
             };
             shared.lock().unwrap().relays = relays;
-            run_tunnel(identity, static_key, relay, shared.clone()).await;
+            run_tunnel(identity, static_key, relay, policy, shared.clone()).await;
         });
         self.tunnel = Some(handle.abort_handle());
     }

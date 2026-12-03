@@ -80,7 +80,12 @@ async fn body(engine: &mut Engine) {
         static_key: hex::encode(static_key.public_key()),
     };
 
-    engine.connect_to_relay(PHRASE.to_string(), "test".into(), relay);
+    engine.connect_to_relay(
+        PHRASE.to_string(),
+        "test".into(),
+        relay,
+        nocturne_tunnel::ClientPolicy::default(),
+    );
 
     let socks = wait_for_socks(engine).expect("the engine opened a front end");
     let mut app = TcpStream::connect(socks).await.unwrap();

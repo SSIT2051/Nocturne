@@ -24,7 +24,7 @@ pub mod relay;
 pub mod session;
 pub mod socks5;
 
-pub use client::{proxy_one, serve_socks, ClientConfig};
+pub use client::{proxy_one, proxy_one_with, serve_socks, serve_socks_with, ClientConfig, ClientPolicy};
 pub use error::TunnelError;
 pub use frame::{recv_frame, send_frame, TunnelFrame};
 pub use http_proxy::serve_http;
