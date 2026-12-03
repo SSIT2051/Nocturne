@@ -251,8 +251,11 @@ until a signing key is added.
 
 The AppImage bundles the interface, the Rust shell, WebKit and GTK inside one
 squashfs image, so it does not depend on a particular distribution's layout. It
-needs FUSE 2 (`libfuse2` on Debian and Ubuntu, `fuse2` on Fedora); on hosts
-without FUSE run `./Nocturne_*.AppImage --appimage-extract-and-run`. The
+needs FUSE 2 (`libfuse2` on Debian and Ubuntu, `fuse2` on Fedora) and the
+standard EGL loader (`libegl1`, shipped with every desktop); GTK, WebKit and
+201 support libraries travel inside the image, so no distribution packages are
+required. On hosts without FUSE run
+`./Nocturne_*.AppImage --appimage-extract-and-run`. The
 `linux-x86_64.tar.gz` is the same tree unpacked, so it runs from any directory
 with no FUSE at all: `tar xzf Nocturne_*_linux-x86_64.tar.gz && ./AppRun`.
 
