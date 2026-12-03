@@ -156,6 +156,27 @@ export function Onboarding() {
                 ))}
               </div>
 
+              <div className="rounded-md border border-fg/[0.07] bg-fg/[0.02] p-4">
+                <div className="flex items-center gap-2 text-[12px] font-medium">
+                  <ShieldCheck size={14} className="text-violet-400" />
+                  Free, open source, and yours
+                </div>
+                <p className="mt-2 text-[12px] leading-relaxed text-fg/50">
+                  No account, no telemetry, no subscription. Every line is
+                  published, so you can read what runs and rebuild it yourself.
+                  Relays are volunteers; the ledger only moves value between
+                  people who chose to earn it.
+                </p>
+                <a
+                  href="https://github.com/SSIT2051/Nocturne"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-3 inline-flex items-center gap-1.5 text-[12px] text-violet-300 hover:text-violet-200"
+                >
+                  <Github size={13} /> Read the source
+                </a>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setStep(1)}
