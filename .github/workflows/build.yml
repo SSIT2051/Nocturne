@@ -87,7 +87,39 @@ jobs:
           tar -C squashfs-root -czf "Nocturne_${VERSION}_linux-x86_64.tar.gz" .
           ls -lh ./*.tar.gz
 
-      - name: Prove the Linux build runs without GTK or WebKit installed
+      - name: Assert the payload needs nothing distribution specific
+        if: startsWith(matrix.os, 'ubuntu')
+        working-directory: target/release/bundle/appimage/squashfs-root
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$PWD/usr/lib:$PWD/usr/lib/x86_64-linux-gnu"
+          { ldd usr/bin/nocturne-desktop || true
+            find usr/lib -name '*.so*' -type f -exec ldd {} \; || true
+          } 2>/dev/null | awk '/=>/ {print $1}' | sort -u > /tmp/deps.txt
+          find . -name '*.so*' -printf '%f\n' | sort -u > /tmp/bundled.txt
+          comm -23 /tmp/deps.txt /tmp/bundled.txt > /tmp/host.txt
+          echo "host libraries the payload links against:"
+          cat /tmp/host.txt
+          ALLOWED="libc.so.6 libm.so.6 libresolv.so.2 libgcc_s.so.1 libstdc++.so.6 \
+          libz.so.1 libexpat.so.1 libfontconfig.so.1 libfreetype.so.6 libfribidi.so.0 \
+          libharfbuzz.so.0 libEGL.so.1 libGL.so.1 libGLX.so.0 libGLdispatch.so.0 \
+          libgbm.so.1 libdrm.so.2 libX11.so.6 libX11-xcb.so.1 libxcb.so.1 \
+          libwayland-client.so.0 libgmp.so.10 libgpg-error.so.0 libcom_err.so.2"
+          UNEXPECTED=""
+          while read -r lib; do
+            [ -z "$lib" ] && continue
+            case " $ALLOWED " in
+              *" $lib "*) ;;
+              *) UNEXPECTED="$UNEXPECTED $lib" ;;
+            esac
+          done < /tmp/host.txt
+          if [ -n "$UNEXPECTED" ]; then
+            echo "::error::payload depends on non base libraries:$UNEXPECTED"
+            exit 1
+          fi
+          echo "only glibc, the C++ runtime, the font stack and the graphics stack stay on the host"
+
+      - name: Run the payload on a distribution without GTK or WebKit
         if: startsWith(matrix.os, 'ubuntu')
         run: |
           set -euo pipefail
@@ -95,13 +127,16 @@ jobs:
             bash -c '
               set -euo pipefail
               apt-get update -qq
-              apt-get install -y -qq xvfb xauth libfuse2 libegl1 libgl1 libfontconfig1 > /dev/null
+              apt-get install -y -qq --no-install-recommends xvfb xauth libfuse2 \
+                libfontconfig1 libfribidi0 libharfbuzz0b libfreetype6 libexpat1 \
+                libegl1 libgl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
+                libwayland-client0 zlib1g libgmp10 libgpg-error0 libcom-err2 > /dev/null
               mkdir -p /tmp/app && cd /tmp/app
               tar xzf /artifacts/Nocturne_*_linux-x86_64.tar.gz
               rc=0
               timeout 30 xvfb-run -a env WEBKIT_DISABLE_COMPOSITING_MODE=1 \
                 LIBGL_ALWAYS_SOFTWARE=1 ./AppRun > run.log 2>&1 || rc=$?
-              echo "bare debian exit=$rc"
+              echo "debian 12 without gtk or webkit: exit=$rc"
               tail -5 run.log || true
               test "$rc" -eq 0 || test "$rc" -eq 124
             '
