@@ -1,5 +1,6 @@
 //! Exit relay session handling.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
@@ -217,4 +218,95 @@ where
         }
     }
     Ok(Some(receipt))
+}
+
+/// Counters a client app shows while it is serving as a relay.
+#[derive(Debug, Default)]
+pub struct RelayStats {
+    /// Sessions that completed with a receipt.
+    pub sessions: AtomicU64,
+    /// Handshakes or sessions that failed.
+    pub failed: AtomicU64,
+    /// Bytes forwarded in both directions.
+    pub bytes: AtomicU64,
+    /// Smallest-unit token value earned, at the configured price.
+    pub earned: AtomicU64,
+}
+
+/// A consistent read of [`RelayStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RelaySnapshot {
+    pub sessions: u64,
+    pub failed: u64,
+    pub bytes: u64,
+    pub earned: u64,
+}
+
+impl RelayStats {
+    pub fn snapshot(&self) -> RelaySnapshot {
+        RelaySnapshot {
+            sessions: self.sessions.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+            bytes: self.bytes.load(Ordering::Relaxed),
+            earned: self.earned.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record(&self, receipt: &Receipt, price_per_mb: u64) {
+        let bytes = receipt.total_bytes();
+        self.sessions.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        let earned = receipt.amount().max(bytes.saturating_mul(price_per_mb) / 1_048_576);
+        self.earned.fetch_add(earned, Ordering::Relaxed);
+    }
+}
+
+/// Serve other clients while this machine is not using the tunnel.
+///
+/// This is the same accept loop the standalone relay runs, minus the claim
+/// submission: receipts go to `receipts` so the caller can settle them, and
+/// counters go to `stats` so the interface can show what the machine earned.
+/// The listener is opened by the caller, so the address stays under its control.
+pub async fn serve_relay(
+    listener: tokio::net::TcpListener,
+    cfg: std::sync::Arc<RelayConfig>,
+    stats: std::sync::Arc<RelayStats>,
+    receipts: tokio::sync::mpsc::Sender<Receipt>,
+) -> std::io::Result<()> {
+    let server_config = std::sync::Arc::new(nocturne_wire::ServerConfig {
+        identity: cfg.identity.clone(),
+        static_key: cfg.static_key.clone(),
+    });
+
+    loop {
+        let (socket, peer) = listener.accept().await?;
+        let cfg = cfg.clone();
+        let stats = stats.clone();
+        let receipts = receipts.clone();
+        let server_config = server_config.clone();
+
+        tokio::spawn(async move {
+            let mut replay = nocturne_wire::ReplayCache::new(600);
+            let secure = match SecureStream::accept(socket, &server_config, &mut replay).await {
+                Ok(secure) => secure,
+                Err(e) => {
+                    stats.failed.fetch_add(1, Ordering::Relaxed);
+                    tracing::debug!(%peer, error = %e, "relay handshake failed");
+                    return;
+                }
+            };
+
+            match serve_session(secure, &cfg).await {
+                Ok(Some(receipt)) => {
+                    stats.record(&receipt, cfg.price_per_mb);
+                    let _ = receipts.send(receipt).await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    stats.failed.fetch_add(1, Ordering::Relaxed);
+                    tracing::debug!(%peer, error = %e, "relay session failed");
+                }
+            }
+        });
+    }
 }

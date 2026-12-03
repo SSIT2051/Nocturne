@@ -51,12 +51,16 @@ import network.nocturne.app.data.ProfileStore
 import network.nocturne.app.tunnel.NocturneVpnService
 import network.nocturne.app.tunnel.Relay
 import network.nocturne.app.tunnel.RelayDirectory
+import network.nocturne.app.tunnel.TunnelBridge
 import network.nocturne.app.ui.CryptoScreen
 import network.nocturne.app.ui.HomeScreen
 import network.nocturne.app.ui.Ink
 import network.nocturne.app.ui.NocturneTheme
 import network.nocturne.app.ui.Onboarding
 import network.nocturne.app.ui.SettingsScreen
+
+private const val RELAY_PORT = 9000
+private const val RELAY_PRICE = 1_000
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: ProfileStore
@@ -145,6 +149,17 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Turn the hosted relay on or off; a failure only costs the toggle. */
+    private fun hostRelay(enable: Boolean) {
+        runCatching {
+            if (enable) {
+                TunnelBridge.nativeRelayStart(RELAY_PORT, RELAY_PRICE)
+            } else {
+                TunnelBridge.nativeRelayStop()
+            }
+        }
+    }
+
     @Composable
     private fun Root(onFinish: (Boolean, String, String) -> Unit) {
         val profile = store.profile
@@ -185,7 +200,10 @@ class MainActivity : ComponentActivity() {
                     1 -> CryptoScreen(
                         profile = profile,
                         balance = "0.00",
-                        onEarnToggle = { value -> store.update { it.copy(relayWhenIdle = value) } },
+                        onEarnToggle = { value ->
+                            store.update { it.copy(relayWhenIdle = value) }
+                            hostRelay(value)
+                        },
                     )
                     2 -> SettingsScreen(
                         profile = profile,
@@ -209,7 +227,10 @@ class MainActivity : ComponentActivity() {
                         onDisconnect = { disconnect() },
                         onKillSwitch = { value -> store.update { it.copy(killSwitch = value) } },
                         onConnectOnLaunch = { value -> store.update { it.copy(connectOnLaunch = value) } },
-                        onRelayWhenIdle = { value -> store.update { it.copy(relayWhenIdle = value) } },
+                        onRelayWhenIdle = { value ->
+                            store.update { it.copy(relayWhenIdle = value) }
+                            hostRelay(value)
+                        },
                     )
                 }
             }

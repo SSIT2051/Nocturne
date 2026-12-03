@@ -198,7 +198,8 @@ crates/
   nocturne-wasm/     browser bindings for the crypto core
 web/                 Next.js interface (static export)
 extension/           Manifest V3 browser extension
-apps/desktop/        Tauri 2 desktop shell
+apps/desktop/        Tauri 2 shell around the web export
+apps/desktop-native/ native Rust client for Linux, macOS and Windows (no webview)
 apps/android/        native Android client (Kotlin + Compose + VpnService)
 docs/                protocol, threat model, tokenomics
 
@@ -207,7 +208,7 @@ docs/                protocol, threat model, tokenomics
 ## Development
 
 ```bash
-cargo test --workspace          # 116 tests
+cargo test --workspace          # 118 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
@@ -302,10 +303,12 @@ Prototype. Specifically:
 - The relay registry trusts the endpoint a relay advertises.
 - The browser extension needs the local daemon; it does not tunnel on its own.
 
-- The Tauri 2 shell in `apps/desktop` targets Linux, macOS, Windows and Android
-  from one project; CI builds and smoke-tests all four. The native Android app
-  in `apps/android` is the first body that is not a webview, and its packet
-  path is covered by `nocturne-tun` tests. See `docs/platforms.md`.
+- `apps/desktop-native` is the shipping desktop client on Linux, macOS and
+  Windows: one Rust binary per platform (winit + glow + egui), no webview, the
+  tunnel in-process. CI tests it, builds it on all three systems and launches
+  it under Xvfb on Linux. `apps/android` is the native phone client and
+  `apps/desktop` is the Tauri shell that still packages the web export.
+  See `docs/platforms.md`.
 
 - On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
   nothing leaves the device unsealed. Apps fall back to TCP.

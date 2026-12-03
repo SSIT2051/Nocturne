@@ -229,3 +229,74 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
     let allowed = socks_request(&mut app, echo).await;
     assert!(!allowed, "SOCKS reply must report failure");
 }
+
+/// The relay a client app hosts while it is idle: same accept loop the
+/// standalone relay uses, but the counters are the app's evidence of earnings.
+#[tokio::test]
+async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
+    let echo = echo_server().await;
+    let identity = Identity::generate();
+    let static_key = StaticKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+
+    let cfg = Arc::new(RelayConfig {
+        identity: identity.clone(),
+        static_key: static_key.clone(),
+        price_per_mb: 2_000,
+        epoch: 0,
+        allow_private_targets: true,
+        max_session_bytes: 0,
+        connect_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    });
+
+    let stats = Arc::new(nocturne_tunnel::RelayStats::default());
+    let (relay_tx, mut relay_rx) = mpsc::channel(4);
+    tokio::spawn(nocturne_tunnel::serve_relay(
+        listener,
+        cfg,
+        stats.clone(),
+        relay_tx,
+    ));
+
+    // A peer using the hosted relay, exactly like any other client.
+    let cfg = Arc::new(ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: static_key.public_key(),
+        relay_identity: identity.public_key(),
+        relay_addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    });
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    let cfg_clone = cfg.clone();
+    tokio::spawn(async move {
+        let (socket, _) = socks_listener.accept().await.unwrap();
+        let _ = proxy_one(&cfg_clone, socket).await;
+    });
+
+    let mut app = TcpStream::connect(socks_addr).await.unwrap();
+    assert!(socks_request(&mut app, echo).await);
+
+    let payload = vec![0xABu8; 2048];
+    app.write_all(&payload).await.unwrap();
+    let mut echoed = vec![0u8; payload.len()];
+    app.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(echoed, payload);
+    app.shutdown().await.unwrap();
+
+    let receipt = timeout(Duration::from_secs(10), relay_rx.recv())
+        .await
+        .expect("hosted relay issued a receipt")
+        .expect("receipt present");
+    receipt.validate().expect("receipt is valid");
+
+    let snapshot = stats.snapshot();
+    assert_eq!(snapshot.sessions, 1, "one session served");
+    assert_eq!(snapshot.bytes, 2 * payload.len() as u64);
+    assert_eq!(snapshot.earned, 2_000, "one mebibyte at the advertised price");
+}

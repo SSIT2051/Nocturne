@@ -96,25 +96,53 @@ MSVC toolchain and WebView2.
 listeners. It ships no keys and holds no state beyond the profile the page
 writes.
 
-## Roadmap for the remaining native bodies
+## The desktop client is native too
 
-Android is the first body that is not a webview. The desktop shells still host
-the web export, which is why they are small but also why they are not native.
+`apps/desktop-native` is the client that ships on Linux, macOS and Windows. It is
+one Rust binary per platform: winit for the window, glow for the surface, egui
+for the widgets. There is no webview, no JavaScript engine and no HTTP server
+inside the process; the tunnel, the relay and the counters are the same crates
+the node runs.
 
-The order we intend to follow, cheapest risk first:
+| Platform | Window | Renderer | Built by CI |
+| --- | --- | --- | --- |
+| Linux | winit / X11 or Wayland | GL via glutin | `desktop-native (ubuntu-22.04)` |
+| macOS | winit / Cocoa | GL via glutin | `desktop-native (macos-latest)` |
+| Windows | winit / Win32 | GL via glutin | `desktop-native (windows-2022)` |
 
-1. **Linux, GTK4 in Rust.** Same language as the core, no new toolchain, and
-   GTK4 is already a dependency of the Tauri build on that platform. The window
-   talks to `nocturne-tunnel` directly and the widgets mirror the web tokens.
-2. **macOS, SwiftUI.** `NetworkExtension` is the only supported way to take
-   over the whole machine's traffic on macOS, so the tunnel moves behind a
-   packet tunnel provider that embeds the Rust core as a static library.
-3. **Windows, WinUI 3.** `Wintun` plus a system proxy or a TUN adapter with the
-   same Rust core. The interface is XAML; the tunnel stays in Rust.
+Each job runs `cargo test -p nocturne-native`, builds the release binary and
+uploads it. The Linux job also launches the binary under Xvfb and checks that
+the window survives, because a client that builds but cannot open a window is
+not a client.
 
-Each of those needs its platform SDK to build and sign, which is why none of
-them can be verified from a Linux container. Until then the Tauri builds are
-what ships, and the core they call is the same one the Android app calls.
+The engine is split from the window (`src/engine.rs`, `src/lib.rs`) so the
+tunnel path is tested without a display: `tests/tunnel.rs` starts a relay,
+points the engine at it, drives a SOCKS5 request through the front end the
+engine opened and asserts the byte counters.
+
+### What the native client does
+
+- Onboarding: welcome, the earn question, a twelve-word phrase, a display name.
+- VPN page: connect and disconnect, the SOCKS address, relay, sessions, bytes.
+- Earn page: the hosted relay's sessions, forwarded bytes and earned units,
+  with the price per MiB.
+- Settings: node RPC, relay port, display name, connect on launch, and the
+  protocol summary.
+- Hosted relay: with "serve peers while disconnected" on, the binary runs
+  `nocturne_tunnel::serve_relay` on a background runtime, signs receipts with
+  the phrase-derived identity and counts what it earned.
+
+The phrase lives in `profile.json` under the platform config directory with
+mode 0600 on Unix. It is the signing key for this device, so it is never sent
+anywhere; the interface only ever shows the public address.
+
+### Still not native
+
+The Tauri shell in `apps/desktop` still hosts the web export and remains the
+place where the Next.js interface is packaged. Platform-widget shells (GTK4 on
+Linux, SwiftUI on macOS, WinUI on Windows) would replace the windowing layer
+only; the tunnel and the engine stay as they are. Nothing in the shipping
+client depends on a browser engine, which is the property that matters here.
 
 ## Why a local listener at all
 

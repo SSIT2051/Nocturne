@@ -19,7 +19,7 @@ use jni::JNIEnv;
 use nocturne_crypto::{Identity, StaticKey};
 use nocturne_tun::device::FdDevice;
 use nocturne_tun::TunStats;
-use nocturne_tunnel::{serve_socks, ClientConfig};
+use nocturne_tunnel::{serve_relay, serve_socks, ClientConfig, RelayConfig, RelayStats};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -29,6 +29,20 @@ struct Session {
 }
 
 static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+
+/// A relay hosted on the phone while it is not using the tunnel.
+struct RelayHost {
+    /// Dropping the runtime stops the accept loop.
+    _rt: tokio::runtime::Runtime,
+    stats: Arc<RelayStats>,
+    address: String,
+}
+
+static HOST: OnceLock<Mutex<Option<RelayHost>>> = OnceLock::new();
+
+fn host_slot() -> &'static Mutex<Option<RelayHost>> {
+    HOST.get_or_init(|| Mutex::new(None))
+}
 
 fn session() -> &'static Mutex<Option<Session>> {
     SESSION.get_or_init(|| Mutex::new(None))
@@ -222,6 +236,100 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStats
         .to_string(),
         None => "{\"flowsOpened\":0,\"flowsClosed\":0,\"bytesUp\":0,\"bytesDown\":0,\"dnsQueries\":0,\"dropped\":0}".to_string(),
     };
+
+    env.new_string(payload)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Serve peers while the tunnel is down.
+///
+/// The phone has no keystore-backed identity yet, so each run mints a fresh
+/// one and returns its address. Receipts signed under it stay in `nativeRelayStats`
+/// until the wallet layer can settle them.
+#[no_mangle]
+pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelayStart(
+    env: JNIEnv,
+    _class: JClass,
+    port: jint,
+    price_per_mb: jint,
+) -> jstring {
+    let _ = &env;
+    let identity = Identity::generate();
+    let static_key = StaticKey::generate();
+    let address = identity.address().to_string();
+
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let listen = SocketAddr::from(([0, 0, 0, 0], port.max(1) as u16));
+    let listener = match rt.block_on(TcpListener::bind(listen)) {
+        Ok(listener) => listener,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let cfg = Arc::new(RelayConfig::new(
+        identity,
+        static_key,
+        price_per_mb.max(1) as u64,
+    ));
+    let stats = Arc::new(RelayStats::default());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+
+    rt.spawn(serve_relay(listener, cfg, stats.clone(), tx));
+    rt.spawn(async move { while rx.recv().await.is_some() {} });
+
+    if let Ok(mut guard) = host_slot().lock() {
+        *guard = Some(RelayHost {
+            _rt: rt,
+            stats,
+            address: address.clone(),
+        });
+    }
+
+    env.new_string(address)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Stop serving peers and drop the runtime that owned the listener.
+#[no_mangle]
+pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelayStop(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(mut guard) = host_slot().lock() {
+        *guard = None;
+    }
+}
+
+/// Hosted-relay counters as JSON.
+#[no_mangle]
+pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelayStats(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let payload = host_slot()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|host| {
+                let snapshot = host.stats.snapshot();
+                serde_json::json!({
+                    "address": host.address,
+                    "sessions": snapshot.sessions,
+                    "bytes": snapshot.bytes,
+                    "earned": snapshot.earned,
+                })
+                .to_string()
+            })
+        })
+        .unwrap_or_else(|| "{\"address\":null,\"sessions\":0,\"bytes\":0,\"earned\":0}".to_string());
 
     env.new_string(payload)
         .map(|text| text.into_raw())
