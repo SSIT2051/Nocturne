@@ -4,6 +4,8 @@ members = [
     "crates/nocturne-crypto",
     "crates/nocturne-wire",
     "crates/nocturne-tunnel",
+    "crates/nocturne-tun",
+    "crates/nocturne-mobile",
     "crates/nocturne-chain",
     "crates/nocturne-node",
     "crates/nocturne-wasm",

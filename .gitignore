@@ -27,3 +27,10 @@ apps/desktop/node_modules/
 # Tauri generated
 apps/desktop/src-tauri/gen/
 web/tsconfig.tsbuildinfo
+
+# Android native build outputs
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/app/src/main/jniLibs/
