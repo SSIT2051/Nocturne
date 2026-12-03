@@ -199,6 +199,7 @@ crates/
 web/                 Next.js interface (static export)
 extension/           Manifest V3 browser extension
 apps/desktop/        Tauri 2 desktop shell
+apps/android/        native Android client (Kotlin + Compose + VpnService)
 docs/                protocol, threat model, tokenomics
 
 ```
@@ -206,7 +207,7 @@ docs/                protocol, threat model, tokenomics
 ## Development
 
 ```bash
-cargo test --workspace          # 96 tests
+cargo test --workspace          # 116 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
@@ -244,7 +245,18 @@ Every push builds all four surfaces and publishes them to
 | Linux | `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` |
 | macOS | `.dmg` (Apple silicon; build on an Intel mac for x86) |
 | Windows | `.msi`, `-setup.exe` |
-| Android | universal `.apk` (arm64-v8a, armeabi-v7a, x86, x86_64) |
+| Android | `.apk` from `apps/android` (arm64-v8a, x86_64), built in CI |
+
+The Android app in `apps/android` is a native build, not a wrapped webview:
+Compose draws the interface and `NocturneVpnService` feeds a `VpnService`
+descriptor to the smoltcp stack in `nocturne-tun`. To build it locally:
+
+```bash
+cargo ndk -t arm64-v8a -t x86_64 \
+  -o apps/android/app/src/main/jniLibs \
+  build -p nocturne-mobile --release
+cd apps/android && gradle assembleDebug
+```
 
 The packages are unsigned, so Windows SmartScreen and Android will warn once
 until a signing key is added.
@@ -291,8 +303,12 @@ Prototype. Specifically:
 - The browser extension needs the local daemon; it does not tunnel on its own.
 
 - The Tauri 2 shell in `apps/desktop` targets Linux, macOS, Windows and Android
-  from one project, but no installer or APK has been built in this environment.
-  See `docs/platforms.md` for the build matrix and what is verified.
+  from one project; CI builds and smoke-tests all four. The native Android app
+  in `apps/android` is the first body that is not a webview, and its packet
+  path is covered by `nocturne-tun` tests. See `docs/platforms.md`.
+
+- On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
+  nothing leaves the device unsealed. Apps fall back to TCP.
 
 The next milestones are gossip and sync between nodes, a light client for
 mobile, and an audit of the handshake and receipt logic.

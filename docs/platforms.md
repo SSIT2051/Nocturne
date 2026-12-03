@@ -96,6 +96,26 @@ MSVC toolchain and WebView2.
 listeners. It ships no keys and holds no state beyond the profile the page
 writes.
 
+## Roadmap for the remaining native bodies
+
+Android is the first body that is not a webview. The desktop shells still host
+the web export, which is why they are small but also why they are not native.
+
+The order we intend to follow, cheapest risk first:
+
+1. **Linux, GTK4 in Rust.** Same language as the core, no new toolchain, and
+   GTK4 is already a dependency of the Tauri build on that platform. The window
+   talks to `nocturne-tunnel` directly and the widgets mirror the web tokens.
+2. **macOS, SwiftUI.** `NetworkExtension` is the only supported way to take
+   over the whole machine's traffic on macOS, so the tunnel moves behind a
+   packet tunnel provider that embeds the Rust core as a static library.
+3. **Windows, WinUI 3.** `Wintun` plus a system proxy or a TUN adapter with the
+   same Rust core. The interface is XAML; the tunnel stays in Rust.
+
+Each of those needs its platform SDK to build and sign, which is why none of
+them can be verified from a Linux container. Until then the Tauri builds are
+what ships, and the core they call is the same one the Android app calls.
+
 ## Why a local listener at all
 
 Applications do not speak "encrypted relay protocol"; they speak SOCKS5 or
