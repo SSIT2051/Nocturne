@@ -40,6 +40,53 @@ jobs:
         run: npx tauri build
         working-directory: apps/desktop
 
+      - name: Check the AppImage carries its own libraries
+        if: startsWith(matrix.os, 'ubuntu')
+        working-directory: target/release/bundle/appimage
+        run: |
+          set -euo pipefail
+          APPIMAGE="$(ls ./*.AppImage | head -1)"
+          chmod +x "$APPIMAGE"
+          "$APPIMAGE" --appimage-extract > /dev/null
+          ROOT=squashfs-root
+          test -x "$ROOT/AppRun"
+          echo "AppRun present"
+          for lib in libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 \
+                     libgtk-3.so.0 libsoup-3.0.so.0 libgdk-3.so.0; do
+            if find "$ROOT" -name "$lib*" | grep -q .; then
+              echo "bundled $lib"
+            else
+              echo "::warning::AppImage does not bundle $lib, hosts must provide it"
+            fi
+          done
+          echo "bundled libraries: $(find "$ROOT" -name '*.so*' | wc -l)"
+
+      - name: Smoke test the AppImage headless
+        if: startsWith(matrix.os, 'ubuntu')
+        working-directory: target/release/bundle/appimage
+        run: |
+          set -uo pipefail
+          APPIMAGE="$(ls ./*.AppImage | head -1)"
+          sudo apt-get install -y xvfb xauth libfuse2
+          rc=0
+          timeout 30 xvfb-run -a env WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+            LIBGL_ALWAYS_SOFTWARE=1 "$APPIMAGE" > run.log 2>&1 || rc=$?
+          echo "exit=$rc (124 means it was still running when the timer fired)"
+          tail -20 run.log || true
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+            echo "::error::AppImage exited with $rc"
+            exit 1
+          fi
+
+      - name: Pack a relocatable tarball
+        if: startsWith(matrix.os, 'ubuntu')
+        working-directory: target/release/bundle/appimage
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./../../../web/package.json').version")"
+          tar -C squashfs-root -czf "Nocturne_${VERSION}_linux-x86_64.tar.gz" .
+          ls -lh ./*.tar.gz
+
       - uses: actions/upload-artifact@v4
         with:
           name: nocturne-${{ matrix.os }}
@@ -47,6 +94,7 @@ jobs:
             target/release/bundle/**/*.deb
             target/release/bundle/**/*.rpm
             target/release/bundle/**/*.AppImage
+            target/release/bundle/**/*.tar.gz
             target/release/bundle/**/*.dmg
             target/release/bundle/**/*.msi
             target/release/bundle/**/*.exe
