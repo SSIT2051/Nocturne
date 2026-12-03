@@ -82,8 +82,15 @@ class MainActivity : ComponentActivity() {
         store = ProfileStore(applicationContext)
         setContent {
             NocturneTheme(dark = true) {
-                Root(onFinish = { wantsCrypto, name, _ ->
-                    store.update { it.copy(onboarded = true, wantsCrypto = wantsCrypto, displayName = name) }
+                Root(onFinish = { wantsCrypto, name, phrase ->
+                    store.update {
+                        it.copy(
+                            onboarded = true,
+                            wantsCrypto = wantsCrypto,
+                            displayName = name,
+                            phrase = phrase,
+                        )
+                    }
                 })
             }
         }
@@ -153,7 +160,12 @@ class MainActivity : ComponentActivity() {
     private fun hostRelay(enable: Boolean) {
         runCatching {
             if (enable) {
-                TunnelBridge.nativeRelayStart(RELAY_PORT, RELAY_PRICE)
+                TunnelBridge.nativeRelayStart(
+                    store.profile.phrase,
+                    store.profile.displayName,
+                    RELAY_PORT,
+                    RELAY_PRICE,
+                )
             } else {
                 TunnelBridge.nativeRelayStop()
             }

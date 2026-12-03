@@ -244,19 +244,33 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStats
 
 /// Serve peers while the tunnel is down.
 ///
-/// The phone has no keystore-backed identity yet, so each run mints a fresh
-/// one and returns its address. Receipts signed under it stay in `nativeRelayStats`
-/// until the wallet layer can settle them.
+/// The identity comes from the phrase the user saved during onboarding, so the
+/// address is the same one the desktop client derives and the receipts stay
+/// settleable. An empty phrase falls back to a throwaway identity.
 #[no_mangle]
 pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelayStart(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
+    phrase: JString,
+    account: JString,
     port: jint,
     price_per_mb: jint,
 ) -> jstring {
-    let _ = &env;
-    let identity = Identity::generate();
-    let static_key = StaticKey::generate();
+    let read = |env: &mut JNIEnv, value: JString| -> Option<String> {
+        env.get_string(&value).ok().map(|text| text.into())
+    };
+    let phrase = read(&mut env, phrase).unwrap_or_default();
+    let account = read(&mut env, account).unwrap_or_default();
+
+    // The phrase is the device's identity, so receipts sign under an address
+    // the user can restore on another machine.
+    let (identity, static_key) = match (
+        nocturne_crypto::identity_from_phrase(&phrase, &account),
+        nocturne_crypto::static_key_from_phrase(&phrase, &account),
+    ) {
+        (Ok(identity), Ok(static_key)) => (identity, static_key),
+        _ => (Identity::generate(), StaticKey::generate()),
+    };
     let address = identity.address().to_string();
 
     let rt = match tokio::runtime::Builder::new_current_thread()

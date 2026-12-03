@@ -29,7 +29,12 @@ object TunnelBridge {
      * Serve peers while the tunnel is down. Returns the address the hosted
      * relay signs with, or null when the port could not be opened.
      */
-    external fun nativeRelayStart(port: Int, pricePerMb: Int): String?
+    external fun nativeRelayStart(
+        phrase: String,
+        account: String,
+        port: Int,
+        pricePerMb: Int,
+    ): String?
 
     external fun nativeRelayStop()
 
