@@ -6,26 +6,32 @@ const config: Config = {
     extend: {
       colors: {
         ink: {
-          950: "#07070b",
-          900: "#0b0b12",
-          850: "#101018",
-          800: "#14141d",
-          700: "#1c1c28",
+          950: "rgb(var(--ink-950) / <alpha-value>)",
+          900: "rgb(var(--ink-900) / <alpha-value>)",
+          850: "rgb(var(--ink-850) / <alpha-value>)",
+          800: "rgb(var(--ink-800) / <alpha-value>)",
+          700: "rgb(var(--ink-700) / <alpha-value>)",
         },
+        fg: "rgb(var(--fg) / <alpha-value>)",
         violet: {
-          400: "#a78bfa",
-          500: "#8b5cf6",
-          600: "#7c3aed",
+          400: "rgb(var(--accent-400) / <alpha-value>)",
+          500: "rgb(var(--accent-500) / <alpha-value>)",
+          600: "rgb(var(--accent-600) / <alpha-value>)",
         },
-        glow: "#22d3ee",
+        glow: "rgb(var(--accent-500) / <alpha-value>)",
       },
       fontFamily: {
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "ui-monospace", "monospace"],
       },
       boxShadow: {
-        panel: "0 1px 0 0 rgba(255,255,255,0.04) inset, 0 20px 60px -20px rgba(0,0,0,0.8)",
-        violet: "0 0 40px -8px rgba(139,92,246,0.55)",
+        panel: "var(--panel-shadow)",
+        violet: "none",
+      },
+      borderRadius: {
+        DEFAULT: "4px",
+        md: "5px",
+        lg: "6px",
       },
       keyframes: {
         pulseRing: {

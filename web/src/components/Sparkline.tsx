@@ -68,20 +68,10 @@ export function Sparkline({
     >
       <defs>
         <linearGradient id={`down-${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0" />
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
         </linearGradient>
-        <linearGradient id={`stroke-${id}`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#a78bfa" />
-          <stop offset="100%" stopColor="#c4b5fd" />
-        </linearGradient>
-        <filter id={`glow-${id}`} x="-20%" y="-40%" width="140%" height="180%">
-          <feGaussianBlur stdDeviation="4" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
+        
       </defs>
 
       {grid &&
@@ -92,7 +82,8 @@ export function Sparkline({
             x2={width}
             y1={pad + fraction * (height - pad * 2)}
             y2={pad + fraction * (height - pad * 2)}
-            stroke="rgba(255,255,255,0.05)"
+            stroke="currentColor"
+            strokeOpacity={0.08}
             strokeDasharray="3 6"
           />
         ))}
@@ -101,15 +92,14 @@ export function Sparkline({
       <path
         d={downLine}
         fill="none"
-        stroke={`url(#stroke-${id})`}
-        strokeWidth={2.2}
+        stroke="currentColor"
+        strokeWidth={1.8}
         strokeLinecap="round"
-        filter={`url(#glow-${id})`}
       />
       <path
         d={upLine}
         fill="none"
-        stroke="#22d3ee"
+        stroke="rgb(var(--accent-500))"
         strokeWidth={1.6}
         strokeOpacity={0.85}
         strokeLinecap="round"

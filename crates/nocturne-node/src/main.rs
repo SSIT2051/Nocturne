@@ -36,6 +36,13 @@ enum Command {
         /// Write the identity to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Derive from this passphrase instead of generating randomness.
+        #[arg(long, env = "NOCTURNE_PHRASE")]
+        phrase: Option<String>,
+        /// Account name mixed into the derivation. Lets one phrase hold
+        /// several identities.
+        #[arg(long, default_value = "default")]
+        account: String,
     },
     /// Run a complete local network: validators, relay and SOCKS proxy.
     Devnet {
@@ -45,6 +52,9 @@ enum Command {
         relay: SocketAddr,
         #[arg(long, default_value = "127.0.0.1:1080")]
         socks: SocketAddr,
+        /// HTTP proxy bind address. Pass `none` to disable.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        http: String,
         #[arg(long, default_value_t = 2)]
         block_time: u64,
         #[arg(long, default_value = "./data/devnet")]
@@ -86,6 +96,9 @@ enum Command {
     Socks {
         #[arg(long, default_value = "127.0.0.1:1080")]
         listen: SocketAddr,
+        /// Also serve an HTTP proxy here. Pass `none` to disable.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        http_listen: String,
         #[arg(long)]
         relay: SocketAddr,
         /// Relay Ed25519 public key in hex (pinned).
@@ -192,6 +205,14 @@ fn parse_address(input: &str) -> Result<Address> {
     input.parse().context("invalid address")
 }
 
+/// Parse a bind address, treating `none` (or an empty string) as disabled.
+fn parse_optional_addr(input: &str) -> Result<Option<SocketAddr>> {
+    if input.eq_ignore_ascii_case("none") || input.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(input.parse().context("invalid listen address")?))
+}
+
 fn parse_key(input: &str) -> Result<Identity> {
     Identity::from_hex(input).context("invalid identity key")
 }
@@ -200,9 +221,22 @@ fn parse_key(input: &str) -> Result<Identity> {
 async fn main() -> Result<()> {
     init_tracing();
     match Cli::parse().command {
-        Command::Keygen { out } => {
-            let identity = Identity::generate();
-            let static_key = StaticKey::generate();
+        Command::Keygen {
+            out,
+            phrase,
+            account,
+        } => {
+            let (identity, static_key) = match phrase {
+                Some(phrase) => {
+                    let identity = nocturne_crypto::identity_from_phrase(&phrase, &account)
+                        .context("invalid passphrase")?;
+                    let static_key = nocturne_crypto::static_key_from_phrase(&phrase, &account)
+                        .context("invalid passphrase")?;
+                    eprintln!("derived identity for account \"{account}\"");
+                    (identity, static_key)
+                }
+                None => (Identity::generate(), StaticKey::generate()),
+            };
             let text = format!(
                 "identity={}\nstatic_key={}\naddress={}\nstatic_public={}\n",
                 identity.to_hex(),
@@ -225,6 +259,7 @@ async fn main() -> Result<()> {
             rpc,
             relay,
             socks,
+            http,
             block_time,
             data_dir,
             price_per_mb,
@@ -233,6 +268,7 @@ async fn main() -> Result<()> {
                 rpc,
                 relay,
                 socks,
+                http: parse_optional_addr(&http)?,
                 block_time,
                 data_dir,
                 price_per_mb,
@@ -292,6 +328,7 @@ async fn main() -> Result<()> {
         }
         Command::Socks {
             listen,
+            http_listen,
             relay,
             relay_identity,
             relay_static,
@@ -309,8 +346,9 @@ async fn main() -> Result<()> {
                 .context("relay static hex")?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("relay static key must be 32 bytes"))?;
-            socks_node::run(
+            socks_node::run_with_http(
                 listen,
+                parse_optional_addr(&http_listen)?,
                 relay,
                 relay_identity,
                 relay_static,

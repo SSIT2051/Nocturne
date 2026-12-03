@@ -6,6 +6,35 @@ people's traffic, and to make it expensive to run one badly.
 Nothing here is an offer to sell tokens. There is no presale, no allocation to
 investors, and no treasury in this repository.
 
+## Emission is a thermostat
+
+There is no fixed schedule that ignores reality. Each block carries a supply
+schedule that reads how much traffic the network actually carried and moves
+between two bounds:
+
+| Traffic last epoch | Emission |
+| --- | --- |
+| 0 | 50% of the schedule |
+| 1 TiB | 100% |
+| above | capped |
+
+So an unused network mints slowly and a busy one pays for the capacity it
+consumed. The schedule *is* the incentive to show up: `emission_pct` and
+`epoch_bytes` are both readable from `/v1/status`, so nobody has to trust a
+dashboard.
+
+Two more levers keep the supply honest:
+
+* **A base fee that burns.** Every transfer pays a base fee that scales with how
+  full the last block was. It is destroyed, not paid to the validator, so heavy
+  use removes NOCT from circulation instead of handing it to whoever proposed
+  the block.
+* **A hard cap.** `MAX_SUPPLY` cannot be exceeded even if the thermostat runs at
+  its maximum forever.
+
+Inflation therefore answers demand, fees subtract from supply, and neither can
+run away unobserved.
+
 ## Supply
 
 | Parameter | Value |

@@ -89,13 +89,13 @@ export default function ExplorerPage() {
         <div className="relative min-w-[240px] flex-1">
           <Search
             size={15}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/30"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg/30"
           />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search height, hash or proposer"
-            className="w-full rounded-xl border border-white/[0.07] bg-white/[0.02] py-2.5 pl-9 pr-3 text-[13px] text-white placeholder:text-white/25 focus:border-violet-400/40 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+            className="w-full rounded-md border border-fg/[0.07] bg-fg/[0.02] py-2.5 pl-9 pr-3 text-[13px] text-fg placeholder:text-fg/25 focus:border-violet-400/40 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
           />
         </div>
         <span className="chip">
@@ -109,41 +109,41 @@ export default function ExplorerPage() {
       </div>
 
       <div className="mt-5 panel overflow-hidden">
-        <div className="grid grid-cols-[1.1fr_1.6fr_1.2fr_0.6fr_0.8fr] gap-3 border-b border-white/[0.05] px-5 py-3 text-[10.5px] uppercase tracking-[0.14em] text-white/30">
+        <div className="grid grid-cols-[1.1fr_1.6fr_1.2fr_0.6fr_0.8fr] gap-3 border-b border-fg/[0.05] px-5 py-3 text-[10.5px] uppercase tracking-[0.14em] text-fg/30">
           <span>Height</span>
           <span>Hash</span>
           <span>Proposer</span>
           <span className="text-right">Txns</span>
           <span className="text-right">Age</span>
         </div>
-        <div className="divide-y divide-white/[0.04]">
+        <div className="divide-y divide-fg/[0.04]">
           {filtered.map((block) => {
             const expanded = open === block.height;
             return (
               <div key={block.height}>
                 <button
                   onClick={() => setOpen(expanded ? null : block.height)}
-                  className="grid w-full grid-cols-[1.1fr_1.6fr_1.2fr_0.6fr_0.8fr] items-center gap-3 px-5 py-3 text-left text-[12px] transition-colors hover:bg-white/[0.02]"
+                  className="grid w-full grid-cols-[1.1fr_1.6fr_1.2fr_0.6fr_0.8fr] items-center gap-3 px-5 py-3 text-left text-[12px] transition-colors hover:bg-fg/[0.02]"
                 >
                   <span className="flex items-center gap-2">
                     <ChevronDown
                       size={13}
-                      className={`text-white/25 transition-transform ${
+                      className={`text-fg/25 transition-transform ${
                         expanded ? "rotate-180" : ""
                       }`}
                     />
-                    <span className="mono text-white/85">
+                    <span className="mono text-fg/85">
                       #{formatNumber(block.height)}
                     </span>
                   </span>
-                  <span className="mono text-white/45">{shortHash(block.hash)}</span>
-                  <span className="mono text-white/45">
+                  <span className="mono text-fg/45">{shortHash(block.hash)}</span>
+                  <span className="mono text-fg/45">
                     {shortAddress(block.proposer, 10, 4)}
                   </span>
-                  <span className="mono text-right text-white/60">
+                  <span className="mono text-right text-fg/60">
                     {block.txs}
                   </span>
-                  <span className="text-right text-[11px] text-white/30">
+                  <span className="text-right text-[11px] text-fg/30">
                     {timeAgo(block.timestamp)}
                   </span>
                 </button>
@@ -157,10 +157,10 @@ export default function ExplorerPage() {
                     ].map(([label, value]) => (
                       <div
                         key={label}
-                        className="rounded-lg border border-white/[0.05] bg-white/[0.02] px-3 py-2"
+                        className="rounded-lg border border-fg/[0.05] bg-fg/[0.02] px-3 py-2"
                       >
                         <div className="stat-label">{label}</div>
-                        <div className="mono mt-1 text-[11.5px] text-white/70">
+                        <div className="mono mt-1 text-[11.5px] text-fg/70">
                           {value}
                         </div>
                       </div>
@@ -175,11 +175,11 @@ export default function ExplorerPage() {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div className="panel p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Hash size={15} className="text-violet-300" />
+          <div className="flex items-center gap-2 text-sm font-semibold text-fg">
+            <Hash size={15} className="text-violet-400" />
             Node RPC
           </div>
-          <p className="mt-1 text-[12px] text-white/35">
+          <p className="mt-1 text-[12px] text-fg/35">
             The daemon speaks plain JSON over HTTP on localhost. No accounts, no
             telemetry.
           </p>
@@ -187,21 +187,21 @@ export default function ExplorerPage() {
             {RPC_METHODS.map(([method, path, description]) => (
               <div
                 key={path}
-                className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
+                className="flex items-center gap-3 rounded-lg border border-fg/[0.04] bg-black/20 px-3 py-2"
               >
                 <span
                   className={`mono w-11 shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-semibold ${
                     method === "GET"
-                      ? "bg-cyan-400/10 text-cyan-300"
-                      : "bg-violet-400/10 text-violet-300"
+                      ? "bg-emerald-500/10 text-emerald-500"
+                      : "bg-violet-400/10 text-violet-400"
                   }`}
                 >
                   {method}
                 </span>
-                <span className="mono shrink-0 text-[11.5px] text-white/75">
+                <span className="mono shrink-0 text-[11.5px] text-fg/75">
                   {path}
                 </span>
-                <span className="truncate text-[10.5px] text-white/25">
+                <span className="truncate text-[10.5px] text-fg/25">
                   {description}
                 </span>
               </div>
@@ -210,7 +210,7 @@ export default function ExplorerPage() {
         </div>
 
         <div className="panel p-5">
-          <div className="text-sm font-semibold text-white">Consensus at a glance</div>
+          <div className="text-sm font-semibold text-fg">Consensus at a glance</div>
           <div className="mt-3 space-y-3 text-[12px]">
             {[
               ["Proposer selection", "stake weighted, parent hash seeded"],
@@ -222,16 +222,16 @@ export default function ExplorerPage() {
             ].map(([label, value]) => (
               <div
                 key={label}
-                className="flex items-center justify-between border-b border-white/[0.04] pb-2 last:border-0"
+                className="flex items-center justify-between border-b border-fg/[0.04] pb-2 last:border-0"
               >
-                <span className="text-white/40">{label}</span>
-                <span className="mono text-[11.5px] text-white/75">{value}</span>
+                <span className="text-fg/40">{label}</span>
+                <span className="mono text-[11.5px] text-fg/75">{value}</span>
               </div>
             ))}
           </div>
-          <div className="mt-4 rounded-xl border border-white/[0.05] bg-black/20 p-3">
+          <div className="mt-4 rounded-md border border-fg/[0.05] bg-black/20 p-3">
             <div className="stat-label">Next proposer</div>
-            <div className="mono mt-1 truncate text-[11.5px] text-violet-200/80">
+            <div className="mono mt-1 truncate text-[11.5px] text-violet-400/80">
               {status.next_proposer ?? "—"}
             </div>
           </div>

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ChainError;
 use crate::params::{
-    block_reward, epoch_of, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY,
+    emission_at, epoch_of, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY,
     MIN_RELAY_PRICE, MIN_RELAY_STAKE, MIN_VALIDATOR_STAKE, RELAY_REWARD_SHARE_PCT,
     UNBONDING_BLOCKS,
 };
@@ -80,8 +80,14 @@ pub struct State {
     pub reward_pool: u64,
     /// Fees collected in the block currently being applied.
     pub fee_pool: u64,
-    /// Tokens destroyed by slashing.
+    /// Tokens destroyed by slashing and by burned base fees.
     pub burned: u64,
+    /// Base fee every transaction in the next block must cover.
+    pub base_fee: u64,
+    /// Epoch the demand counter below refers to.
+    pub epoch_index: u64,
+    /// Bytes claimed by relays in that epoch. Drives emission.
+    pub epoch_bytes: u64,
 }
 
 impl State {
@@ -98,6 +104,9 @@ impl State {
             reward_pool: 0,
             fee_pool: 0,
             burned: 0,
+            base_fee: 0,
+            epoch_index: 0,
+            epoch_bytes: 0,
         }
     }
 
@@ -105,6 +114,18 @@ impl State {
     pub fn state_root(&self) -> [u8; 32] {
         let body = bincode::serialize(self).expect("state is serializable");
         hash_domain("nocturne/state", &body)
+    }
+
+    /// Claimed bytes that count towards the demand signal at `height`.
+    ///
+    /// Demand is measured, not guessed: only countersigned receipts move the
+    /// number, and it resets when the epoch rolls over.
+    pub fn demand_bytes(&self, height: u64) -> u64 {
+        if self.epoch_index == epoch_of(height) {
+            self.epoch_bytes
+        } else {
+            0
+        }
     }
 
     /// Look up an account.
@@ -220,7 +241,9 @@ impl State {
             account.balance -= required;
             account.nonce += 1;
         }
-        self.fee_pool = self.fee_pool.saturating_add(signed.tx.fee);
+        let burned_share = self.base_fee.min(signed.tx.fee);
+        self.burned = self.burned.saturating_add(burned_share);
+        self.fee_pool = self.fee_pool.saturating_add(signed.tx.fee - burned_share);
 
         match &signed.tx.kind {
             TxKind::Transfer { to, amount } => {
@@ -331,6 +354,11 @@ impl State {
 
         self.reward_pool -= amount;
         self.used_receipts.insert(id);
+        if self.epoch_index != current_epoch {
+            self.epoch_index = current_epoch;
+            self.epoch_bytes = 0;
+        }
+        self.epoch_bytes = self.epoch_bytes.saturating_add(receipt.total_bytes());
         let relay = self.relays.get_mut(&sender).expect("checked");
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(amount);
@@ -352,7 +380,7 @@ impl State {
         height: u64,
     ) -> Result<u64, ChainError> {
         let remaining = MAX_SUPPLY.saturating_sub(self.total_supply);
-        let reward = block_reward(height).min(remaining);
+        let reward = emission_at(height, self.demand_bytes(height)).min(remaining);
         let relay_share = reward * RELAY_REWARD_SHARE_PCT / 100;
         let proposer_share = reward - relay_share;
         let fees = self.fee_pool;

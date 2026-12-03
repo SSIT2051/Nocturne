@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::block::{Block, BlockHeader};
 use crate::error::ChainError;
-use crate::params::{MAX_BLOCK_TXS, MIN_VALIDATOR_STAKE};
+use crate::params::{next_base_fee, MAX_BLOCK_TXS, MIN_VALIDATOR_STAKE};
 use crate::state::State;
 use crate::tx::SignedTx;
 
@@ -186,6 +186,7 @@ impl Chain {
         }
         next.height = height;
         next.credit_block_rewards(&address, height)?;
+        next.base_fee = next_base_fee(next.base_fee, fullness_pct(txs.len()));
 
         let fee_total = txs
             .iter()
@@ -267,6 +268,7 @@ impl Chain {
         }
         next.height = block.header.height;
         next.credit_block_rewards(&block.header.proposer, block.header.height)?;
+        next.base_fee = next_base_fee(next.base_fee, fullness_pct(block.txs.len()));
 
         if next.state_root() != block.header.state_root {
             return Err(ChainError::StateRoot);
@@ -339,4 +341,9 @@ impl Chain {
         }
         self.slashed.insert(*address, self.state.height);
     }
+}
+
+/// How full a block was, as a percentage of the transaction limit.
+fn fullness_pct(tx_count: usize) -> u64 {
+    (tx_count as u64 * 100) / MAX_BLOCK_TXS as u64
 }

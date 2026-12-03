@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nocturne_chain::{Chain, SignedTx, Vote};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
 
@@ -34,6 +34,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/blocks/:height", get(block_at))
         .route("/v1/account/:address", get(account))
         .route("/v1/relays", get(relays))
+        .route("/v1/identity/derive", post(derive_identity))
         .route("/v1/mempool", get(mempool))
         .route("/v1/tx", post(submit_tx))
         .route("/v1/vote", post(submit_vote))
@@ -69,6 +70,10 @@ struct StatusResponse {
     relays: usize,
     next_proposer: Option<String>,
     mempool: usize,
+    base_fee: u64,
+    emission_pct: u64,
+    epoch_bytes: u64,
+    max_supply: u64,
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse> {
@@ -88,6 +93,46 @@ async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse>
         relays: chain.state.relays.len(),
         next_proposer: chain.next_proposer().map(|a| a.to_string()),
         mempool,
+        base_fee: chain.state.base_fee,
+        emission_pct: nocturne_chain::params::emission_pct(
+            chain.state.demand_bytes(chain.height()),
+        ),
+        epoch_bytes: chain.state.demand_bytes(chain.height()),
+        max_supply: nocturne_chain::params::MAX_SUPPLY,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DeriveRequest {
+    phrase: String,
+    #[serde(default = "default_account")]
+    account: String,
+}
+
+fn default_account() -> String {
+    "default".into()
+}
+
+#[derive(Serialize)]
+struct DeriveResponse {
+    address: String,
+    public_key: String,
+    static_public: String,
+    account: String,
+}
+
+/// Turn a passphrase into an address. No account is stored; the same phrase
+/// always produces the same keys, so there is nothing to keep on a server.
+async fn derive_identity(Json(req): Json<DeriveRequest>) -> ApiResult<DeriveResponse> {
+    let identity = nocturne_crypto::identity_from_phrase(&req.phrase, &req.account)
+        .map_err(|e| bad_request(e.to_string()))?;
+    let static_key = nocturne_crypto::static_key_from_phrase(&req.phrase, &req.account)
+        .map_err(|e| bad_request(e.to_string()))?;
+    Ok(Json(DeriveResponse {
+        address: identity.address().to_string(),
+        public_key: hex::encode(identity.public_key()),
+        static_public: hex::encode(static_key.public_key()),
+        account: req.account,
     }))
 }
 

@@ -108,17 +108,17 @@ export default function NetworkPage() {
         <div className="relative min-w-[220px] flex-1">
           <Search
             size={15}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/30"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg/30"
           />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search city, endpoint or address"
-            className="w-full rounded-xl border border-white/[0.07] bg-white/[0.02] py-2.5 pl-9 pr-3 text-[13px] text-white placeholder:text-white/25 focus:border-violet-400/40 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+            className="w-full rounded-md border border-fg/[0.07] bg-fg/[0.02] py-2.5 pl-9 pr-3 text-[13px] text-fg placeholder:text-fg/25 focus:border-violet-400/40 focus:outline-none focus:ring-2 focus:ring-violet-500/20"
           />
         </div>
-        <div className="flex items-center gap-1 rounded-xl border border-white/[0.07] bg-white/[0.02] p-1">
-          <ArrowUpDown size={13} className="ml-2 mr-1 text-white/30" />
+        <div className="flex items-center gap-1 rounded-md border border-fg/[0.07] bg-fg/[0.02] p-1">
+          <ArrowUpDown size={13} className="ml-2 mr-1 text-fg/30" />
           {(
             [
               ["price", "Cheapest"],
@@ -131,8 +131,8 @@ export default function NetworkPage() {
               onClick={() => setSort(value)}
               className={`rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
                 sort === value
-                  ? "bg-white/[0.08] text-white"
-                  : "text-white/40 hover:text-white/70"
+                  ? "bg-fg/[0.08] text-fg"
+                  : "text-fg/40 hover:text-fg/70"
               }`}
             >
               {label}
@@ -154,53 +154,53 @@ export default function NetworkPage() {
             >
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3">
-                  <span className="mono flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/15 bg-gradient-to-br from-violet-500/[0.12] to-cyan-400/[0.06] text-[11px] font-semibold tracking-wider text-violet-200">
+                  <span className="mono flex h-10 w-10 items-center justify-center rounded-md border border-fg/12 bg-fg/[0.04] text-[11px] font-semibold tracking-wider text-violet-400">
                     {region.code}
                   </span>
                   <div>
-                    <div className="text-[14px] font-semibold text-white">
+                    <div className="text-[14px] font-semibold text-fg">
                       {region.city}
                     </div>
-                    <div className="mono text-[10.5px] text-white/30">
+                    <div className="mono text-[10.5px] text-fg/30">
                       {shortAddress(relay.address, 12, 6)}
                     </div>
                   </div>
                 </div>
                 {active && (
-                  <span className="chip border-violet-400/25 bg-violet-500/10 text-violet-200">
+                  <span className="chip border-violet-400/25 bg-violet-500/10 text-violet-400">
                     <Check size={11} /> selected
                   </span>
                 )}
               </div>
 
-              <div className="mono mt-4 truncate rounded-lg border border-white/[0.05] bg-black/25 px-2.5 py-1.5 text-[11px] text-white/45">
+              <div className="mono mt-4 truncate rounded-lg border border-fg/[0.05] bg-black/25 px-2.5 py-1.5 text-[11px] text-fg/45">
                 {relay.endpoint}
               </div>
 
               <div className="mt-4 grid grid-cols-3 gap-2 text-center">
                 <div>
                   <div className="stat-label">Price</div>
-                  <div className="mono mt-1 text-[13px] text-white">
+                  <div className="mono mt-1 text-[13px] text-fg">
                     {relay.price_per_mb}
                   </div>
                 </div>
                 <div>
                   <div className="stat-label">Capacity</div>
-                  <div className="mono mt-1 text-[13px] text-white">
+                  <div className="mono mt-1 text-[13px] text-fg">
                     {relay.capacity_mbps} M
                   </div>
                 </div>
                 <div>
                   <div className="stat-label">Earned</div>
-                  <div className="mono mt-1 text-[13px] text-white">
+                  <div className="mono mt-1 text-[13px] text-fg">
                     {formatNoctCompact(relay.earned)}
                   </div>
                 </div>
               </div>
 
-              <div className="mt-4 h-1 overflow-hidden rounded-full bg-white/[0.06]">
+              <div className="mt-4 h-1 overflow-hidden rounded-full bg-fg/[0.06]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400"
+                  className="h-full rounded-full"
                   style={{
                     width: `${Math.min(100, (relay.capacity_mbps / 3200) * 100)}%`,
                   }}
@@ -220,9 +220,9 @@ export default function NetworkPage() {
 
       {filtered.length === 0 && (
         <div className="panel mt-5 flex flex-col items-center justify-center p-12 text-center">
-          <Globe2 size={22} className="text-white/25" />
-          <div className="mt-3 text-sm text-white/60">No relays match</div>
-          <p className="mt-1 text-[12px] text-white/30">
+          <Globe2 size={22} className="text-fg/25" />
+          <div className="mt-3 text-sm text-fg/60">No relays match</div>
+          <p className="mt-1 text-[12px] text-fg/30">
             Try a different city or endpoint.
           </p>
         </div>
@@ -230,19 +230,19 @@ export default function NetworkPage() {
 
       <div className="panel mt-6 flex flex-wrap items-center justify-between gap-4 p-5">
         <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-400/20 bg-violet-500/10 text-violet-300">
+          <span className="flex h-9 w-9 items-center justify-center rounded-md border border-violet-400/20 bg-violet-500/10 text-violet-400">
             <Server size={16} />
           </span>
           <div>
-            <div className="text-[13px] font-semibold text-white">
+            <div className="text-[13px] font-semibold text-fg">
               Run a relay, earn NOCT
             </div>
-            <div className="text-[11.5px] text-white/35">
+            <div className="text-[11.5px] text-fg/35">
               Stake {formatNumber(1_000)} NOCT, publish your endpoint, serve traffic.
             </div>
           </div>
         </div>
-        <code className="mono rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2 text-[11px] text-violet-200/80">
+        <code className="mono rounded-lg border border-fg/[0.06] bg-black/30 px-3 py-2 text-[11px] text-violet-400/80">
           nocturne relay --price-per-mb 120
         </code>
       </div>

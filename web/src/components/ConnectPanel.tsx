@@ -12,27 +12,27 @@ function Orbital({ active }: { active: boolean }) {
         style={{
           opacity: active ? 1 : 0.45,
           background:
-            "radial-gradient(circle at 50% 45%, rgba(139,92,246,0.28), rgba(139,92,246,0.06) 52%, transparent 72%)",
+            "radial-gradient(circle at 50% 45%, rgb(var(--accent-500) / 0.16), transparent 68%)",
         }}
       />
       <svg viewBox="0 0 240 240" className="absolute inset-0 h-full w-full">
-        <circle cx="120" cy="120" r="104" stroke="rgba(255,255,255,0.12)" />
+        <circle cx="120" cy="120" r="104" stroke="rgb(var(--fg) / 0.14)" />
         <circle
           cx="120"
           cy="120"
           r="78"
-          stroke="rgba(196,181,253,0.22)"
+          stroke="rgb(var(--accent-500) / 0.3)"
           strokeDasharray="2 8"
         />
-        <circle cx="120" cy="120" r="52" stroke="rgba(255,255,255,0.1)" />
+        <circle cx="120" cy="120" r="52" stroke="rgb(var(--fg) / 0.12)" />
         <g
           style={{
             transformOrigin: "120px 120px",
             animation: active ? "spin 16s linear infinite" : "none",
           }}
         >
-          <circle cx="120" cy="16" r="3.4" fill="#a78bfa" className={active ? "ring-glow" : ""} />
-          <circle cx="120" cy="16" r="7" fill="#a78bfa" opacity="0.15" />
+          <circle cx="120" cy="16" r="3.4" fill="rgb(var(--accent-500))" className={active ? "" : ""} />
+          <circle cx="120" cy="16" r="7" fill="rgb(var(--accent-500))" opacity="0.15" />
         </g>
         <g
           style={{
@@ -49,7 +49,7 @@ function Orbital({ active }: { active: boolean }) {
             cy="120"
             r="60"
             fill="none"
-            stroke="rgba(139,92,246,0.35)"
+            stroke="rgb(var(--accent-500) / 0.4)"
             strokeWidth="1"
             className="animate-pulseRing"
             style={{ transformOrigin: "120px 120px" }}
@@ -59,13 +59,13 @@ function Orbital({ active }: { active: boolean }) {
       <div
         className={`relative flex h-[86px] w-[86px] items-center justify-center rounded-full border transition-all duration-700 ${
           active
-            ? "border-violet-400/40 bg-violet-500/15 shadow-[0_0_50px_-6px_rgba(139,92,246,0.8)]"
-            : "border-white/10 bg-white/[0.03]"
+            ? "border-violet-500/50 bg-violet-500/10"
+            : "border-fg/10 bg-fg/[0.03]"
         }`}
       >
         <ShieldCheck
           size={34}
-          className={active ? "text-violet-200" : "text-white/35"}
+          className={active ? "text-violet-400" : "text-fg/35"}
           strokeWidth={1.6}
         />
       </div>
@@ -95,7 +95,7 @@ export function ConnectPanel() {
 
   return (
     <div className="panel grid-overlay relative overflow-hidden p-6 md:p-8">
-      <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-violet-600/20 blur-3xl" />
+      
       <div className="relative z-10 grid items-center gap-8 md:grid-cols-[1.15fr_0.85fr]">
         <div>
           <div className="flex items-center gap-2">
@@ -104,8 +104,8 @@ export function ConnectPanel() {
                 connected
                   ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-300"
                   : connecting
-                  ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
-                  : "border-white/10 bg-white/[0.03] text-white/50"
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-600"
+                  : "border-fg/10 bg-fg/[0.03] text-fg/50"
               }`}
             >
               <span
@@ -113,23 +113,23 @@ export function ConnectPanel() {
                   connected
                     ? "bg-emerald-400"
                     : connecting
-                    ? "animate-pulse bg-amber-400"
-                    : "bg-white/30"
+                    ? "animate-pulse bg-amber-500"
+                    : "bg-fg/30"
                 }`}
               />
               {connected ? "protected" : connecting ? "connecting" : "unprotected"}
             </span>
             {!isDesktop && (
-              <span className="chip border-amber-400/20 bg-amber-400/5 text-amber-200/80">
+              <span className="chip border-amber-500/30 bg-amber-500/5 text-amber-700">
                 desktop agent not detected
               </span>
             )}
           </div>
 
-          <h2 className="mt-4 text-[30px] font-semibold leading-tight tracking-tight text-white md:text-[34px]">
+          <h2 className="mt-4 text-[30px] font-semibold leading-tight tracking-tight text-fg md:text-[34px]">
             {title}
           </h2>
-          <p className="mt-2 max-w-[46ch] text-[13.5px] leading-relaxed text-white/45">
+          <p className="mt-2 max-w-[46ch] text-[13.5px] leading-relaxed text-fg/45">
             {subtitle}
           </p>
 
@@ -148,18 +148,18 @@ export function ConnectPanel() {
             </button>
 
             {connected && (
-              <div className="flex items-center gap-4 rounded-xl border border-white/[0.06] bg-black/20 px-3.5 py-2">
-                <span className="flex items-center gap-1.5 font-mono text-[12px] text-white/70">
-                  <ArrowDownToLine size={13} className="text-violet-300" />
+              <div className="flex items-center gap-4 rounded-md border border-fg/[0.06] bg-black/20 px-3.5 py-2">
+                <span className="flex items-center gap-1.5 font-mono text-[12px] text-fg/70">
+                  <ArrowDownToLine size={13} className="text-violet-400" />
                   {formatRate(stats.down)}
                 </span>
-                <span className="h-3 w-px bg-white/10" />
-                <span className="flex items-center gap-1.5 font-mono text-[12px] text-white/70">
-                  <ArrowUpFromLine size={13} className="text-cyan-300" />
+                <span className="h-3 w-px bg-fg/10" />
+                <span className="flex items-center gap-1.5 font-mono text-[12px] text-fg/70">
+                  <ArrowUpFromLine size={13} className="text-emerald-500" />
                   {formatRate(stats.up)}
                 </span>
-                <span className="h-3 w-px bg-white/10" />
-                <span className="font-mono text-[12px] text-white/45">
+                <span className="h-3 w-px bg-fg/10" />
+                <span className="font-mono text-[12px] text-fg/45">
                   {stats.latency} ms
                 </span>
               </div>
@@ -167,7 +167,7 @@ export function ConnectPanel() {
           </div>
 
           {connected && (
-            <div className="mt-5 flex items-center gap-5 text-[11px] text-white/35">
+            <div className="mt-5 flex items-center gap-5 text-[11px] text-fg/35">
               <span className="mono">session {formatDuration(stats.uptime)}</span>
               <span className="mono">exit {preferredRelay ?? "auto · nearest"}</span>
               <span className="mono">wireguard-class aead</span>

@@ -18,15 +18,19 @@
 pub mod client;
 pub mod error;
 pub mod frame;
+pub mod http_proxy;
 pub mod net;
 pub mod relay;
+pub mod session;
 pub mod socks5;
 
 pub use client::{proxy_one, serve_socks, ClientConfig};
 pub use error::TunnelError;
 pub use frame::{recv_frame, send_frame, TunnelFrame};
+pub use http_proxy::serve_http;
 pub use net::is_public_ip;
 pub use nocturne_crypto::receipt;
 pub use nocturne_crypto::Receipt;
 pub use relay::{serve_session, RelayConfig};
+pub use session::Session;
 pub use socks5::Target;
