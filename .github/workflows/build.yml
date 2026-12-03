@@ -104,7 +104,9 @@ jobs:
           libz.so.1 libexpat.so.1 libfontconfig.so.1 libfreetype.so.6 libfribidi.so.0 \
           libharfbuzz.so.0 libEGL.so.1 libGL.so.1 libGLX.so.0 libGLdispatch.so.0 \
           libgbm.so.1 libdrm.so.2 libX11.so.6 libX11-xcb.so.1 libxcb.so.1 \
-          libwayland-client.so.0 libgmp.so.10 libgpg-error.so.0 libcom_err.so.2"
+          libwayland-client.so.0 libgmp.so.10 libgpg-error.so.0 libcom_err.so.2 \
+          libuuid.so.1 libblkid.so.1 libselinux.so.1 libpcre2-8.so.0 libzstd.so.1 \
+          liblzma.so.5 libgcrypt.so.20 libsystemd.so.0 libcap.so.2 liblz4.so.1"
           UNEXPECTED=""
           while read -r lib; do
             [ -z "$lib" ] && continue
@@ -130,7 +132,9 @@ jobs:
               apt-get install -y -qq --no-install-recommends xvfb xauth libfuse2 \
                 libfontconfig1 libfribidi0 libharfbuzz0b libfreetype6 libexpat1 \
                 libegl1 libgl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
-                libwayland-client0 zlib1g libgmp10 libgpg-error0 libcom-err2 > /dev/null
+                libwayland-client0 zlib1g libgmp10 libgpg-error0 libcom-err2 \
+                libuuid1 libblkid1 libselinux1 libpcre2-8-0 libzstd1 liblzma5 \
+                libgcrypt20 libsystemd0 libcap2 liblz4-1 > /dev/null
               mkdir -p /tmp/app && cd /tmp/app
               tar xzf /artifacts/Nocturne_*_linux-x86_64.tar.gz
               rc=0
