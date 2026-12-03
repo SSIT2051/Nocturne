@@ -25,8 +25,24 @@ async function setProxy(enabled) {
     await chrome.proxy.settings.clear({ scope: "regular" });
   }
   await chrome.storage.local.set({ enabled });
-  await chrome.action.setBadgeText({ text: enabled ? "ON" : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: enabled ? "#8b5cf6" : "#00000000" });
+  await paintBadge(enabled, true);
+}
+
+// One badge helper, so the badge always reflects both the switch and whether
+// the daemon is actually reachable.
+async function paintBadge(enabled, rpc) {
+  const text = !enabled ? "" : rpc ? "ON" : "!";
+  await chrome.action.setBadgeText({ text });
+  await chrome.action.setBadgeBackgroundColor({
+    color: !enabled ? "#00000000" : rpc ? "#2563eb" : "#b45309",
+  });
+  if (enabled && !rpc) {
+    await chrome.action.setTitle({
+      title: "Nocturne: the local node is not answering on 127.0.0.1:8545",
+    });
+  } else {
+    await chrome.action.setTitle({ title: "Nocturne" });
+  }
 }
 
 async function readStatus() {
@@ -57,10 +73,8 @@ chrome.runtime.onStartup.addListener(async () => {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== "status") return;
-  const { rpc } = await readStatus();
-  await chrome.action.setBadgeText({
-    text: rpc ? "ON" : "",
-  });
+  const state = await readStatus();
+  await paintBadge(state.enabled, state.rpc);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -71,6 +85,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       case "connect":
         await setProxy(true);
+        sendResponse(await readStatus());
+        break;
+      case "refresh":
         sendResponse(await readStatus());
         break;
       case "disconnect":
