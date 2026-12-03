@@ -33,7 +33,7 @@ object RelayDirectory {
         }
         try {
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-            parse(body)
+            return parse(body)
         } finally {
             connection.disconnect()
         }
