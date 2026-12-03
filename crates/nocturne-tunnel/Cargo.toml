@@ -1,0 +1,24 @@
+[package]
+name = "nocturne-tunnel"
+description = "SOCKS5 front end, exit relay and bandwidth accounting for Nocturne."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nocturne-crypto = { path = "../nocturne-crypto" }
+nocturne-wire = { path = "../nocturne-wire" }
+thiserror.workspace = true
+serde.workspace = true
+bincode.workspace = true
+hex.workspace = true
+bytes.workspace = true
+tokio = { workspace = true }
+tokio-util.workspace = true
+futures.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

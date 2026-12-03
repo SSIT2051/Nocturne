@@ -1,0 +1,25 @@
+# Rust
+/target
+**/target
+Cargo.lock.bak
+
+# Node
+node_modules/
+web/.next/
+web/out/
+apps/desktop/node_modules/
+
+# Runtime state
+/data
+*.log
+.env
+.env.local
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Agent scratch
+.openhands/
+.agent_tmp/
