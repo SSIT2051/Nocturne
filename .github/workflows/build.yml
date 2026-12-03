@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-14, windows-2022]
+        os: [ubuntu-22.04, macos-13, windows-2022]
     steps:
       - uses: actions/checkout@v4
 
@@ -69,12 +69,14 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
-      - uses: android-actions/setup-android@v3
-
       - name: Android SDK components
         run: |
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
       - name: Linux system libraries
         run: |
@@ -93,14 +95,10 @@ jobs:
       - name: Initialise the Android project
         run: npx tauri android init --ci
         working-directory: apps/desktop
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
 
       - name: Build the APK
         run: npx tauri android build --apk --ci
         working-directory: apps/desktop
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
 
       - uses: actions/upload-artifact@v4
         with:
