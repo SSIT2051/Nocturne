@@ -201,6 +201,18 @@ The ledger and the tunnel are tested end to end: `crates/nocturne-chain/tests/le
 drives real blocks and votes, and `crates/nocturne-tunnel/tests/e2e.rs` runs a
 relay, a SOCKS5 client and an echo server over real sockets.
 
+## Two front ends
+
+```
+nocturne devnet
+#   SOCKS5 proxy   socks5://127.0.0.1:1080
+#   HTTP proxy     http://127.0.0.1:8080
+```
+
+The HTTP front end speaks `CONNECT`, which every browser understands, so nothing
+has to be installed to browse through a relay. Both front ends share the same
+session code, so accounting and receipts are identical.
+
 ## Status
 
 Prototype. Specifically:
@@ -210,8 +222,9 @@ Prototype. Specifically:
   peer-to-peer gossip layer yet, so a public network would need one.
 - The relay registry trusts the endpoint a relay advertises.
 - The browser extension needs the local daemon; it does not tunnel on its own.
-- Mobile is unbuilt. The Rust core is portable, but there is no iOS or Android
-  shell in this repository.
+- The Tauri 2 shell in `apps/desktop` targets Linux, macOS, Windows and Android
+  from one project, but no installer or APK has been built in this environment.
+  See `docs/platforms.md` for the build matrix and what is verified.
 
 The next milestones are gossip and sync between nodes, a light client for
 mobile, and an audit of the handshake and receipt logic.

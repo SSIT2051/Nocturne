@@ -14,6 +14,10 @@ function render(state) {
   toggle.textContent = enabled ? "Disconnect" : "Connect this browser";
   toggle.classList.toggle("active", enabled);
 
+  toggle.title = enabled
+    ? "Stop routing this browser"
+    : "Send this browser through the local Nocturne proxy";
+
   if (state.rpc && state.status) {
     height.textContent = Number(state.status.height).toLocaleString("en-US");
     rpc.textContent = `reachable · ${state.status.relays} relays`;
