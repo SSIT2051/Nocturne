@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use nocturne_chain::{Chain, SignedTx};
+
+use crate::auth::Sessions;
 use tokio::sync::RwLock;
 
 /// Everything a running node shares between tasks.
@@ -17,6 +19,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Peers to gossip with.
     pub peers: Vec<String>,
+    /// Unlocked accounts, keyed by bearer token.
+    pub sessions: Sessions,
 }
 
 impl AppState {
@@ -36,6 +40,7 @@ impl AppState {
             mempool: RwLock::new(Vec::new()),
             data_dir,
             peers,
+            sessions: Sessions::default(),
         }))
     }
 
@@ -52,6 +57,7 @@ impl AppState {
             mempool: RwLock::new(Vec::new()),
             data_dir,
             peers,
+            sessions: Sessions::default(),
         }))
     }
 

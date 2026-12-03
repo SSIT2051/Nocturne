@@ -23,3 +23,7 @@ apps/desktop/node_modules/
 # Agent scratch
 .openhands/
 .agent_tmp/
+
+# Tauri generated
+apps/desktop/src-tauri/gen/
+web/tsconfig.tsbuildinfo

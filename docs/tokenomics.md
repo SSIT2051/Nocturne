@@ -29,11 +29,43 @@ Two more levers keep the supply honest:
   full the last block was. It is destroyed, not paid to the validator, so heavy
   use removes NOCT from circulation instead of handing it to whoever proposed
   the block.
+
 * **A hard cap.** `MAX_SUPPLY` cannot be exceeded even if the thermostat runs at
   its maximum forever.
 
 Inflation therefore answers demand, fees subtract from supply, and neither can
 run away unobserved.
+
+## Boosting: demand with skin in the game
+
+Locking NOCT behind a relay raises that relay's selection weight by up to 4x.
+The lock is escrowed for one epoch and returned automatically, so boosting is a
+bet on future demand rather than a purchase of the relay.
+
+Boosters are paid for taking that bet: 40% of the *extra* revenue the boost
+creates goes to them, straight out of the relay's receipts. A boost cannot take
+more than half of a relay's income, which stops capital from capturing the
+network's payments entirely.
+
+## The bandwidth market
+
+Prices are discovered, not announced. Users submit bids - a price ceiling per
+mebibyte and a size - and every block the chain clears them against the capacity
+relays advertise:
+
+- bids are sorted from highest to lowest and filled until capacity runs out;
+- every accepted bid pays the same price, the lowest one that still fits;
+
+- nothing is bid, or plenty of capacity is spare, and the price falls back to
+  the floor of one base unit per mebibyte.
+
+Demand above supply raises the price, extra capacity lowers it, and both are
+readable from `/v1/market`. That is what makes the valuation move on its own:
+it is a function of who wants bandwidth and who is selling it, not of a schedule
+somebody chose in advance.
+
+The clearing price is also the honest answer to "what is NOCT worth?". It is the
+marginal price of the thing the token buys.
 
 ## Supply
 
@@ -63,6 +95,7 @@ flows into that pool; claims draw it down.
 block reward 50 NOCT
   ├── 40 NOCT  proposer
   └── 10 NOCT  reward pool ──► relays, per countersigned receipt
+
 ```
 
 This has three consequences worth being explicit about:
@@ -120,7 +153,9 @@ future milestone; pretending otherwise would be dishonest.
 
 - Not a claim on revenue or equity.
 - Not redeemable by the authors.
+
 - Not a stablecoin: the only thing backing it is the demand for relayed
   bandwidth and the cost of producing it.
+
 - Not useful if nobody runs relays. The token is a coordination tool, and it
   fails if the network fails.

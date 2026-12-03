@@ -513,3 +513,194 @@ fn an_epoch_of_traffic_raises_emission() {
 
     assert!(busy > idle, "demand should raise the reward, not lower it");
 }
+
+fn register(chain: &mut Chain, validators: &[Identity], relay: &Identity, price: u64, mbps: u32, nonce: u64) {
+    let register = SignedTx::sign(
+        Tx::new(
+            nonce,
+            0,
+            TxKind::RegisterRelay {
+                endpoint: "relay.nocturne.example:8443".into(),
+                price_per_mb: price,
+                capacity_mbps: mbps,
+                identity_key: relay.public_key(),
+                static_key: [7u8; 32],
+            },
+        ),
+        relay,
+    );
+    produce(chain, validators, vec![register]);
+}
+
+#[test]
+fn a_boost_raises_a_relays_weight_and_pays_the_booster() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+
+    assert_eq!(f.chain.state.boost_multiplier_of(&f.relay.address()), 100);
+
+    let boost = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Boost {
+                relay: f.relay.address(),
+                amount: 1_000 * UNIT,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![boost]);
+
+    // One BOOST_UNIT should double the relay's weight, and the escrow is held.
+    assert_eq!(f.chain.state.boosted(&f.relay.address()), 1_000 * UNIT);
+    assert_eq!(f.chain.state.boost_multiplier_of(&f.relay.address()), 200);
+    assert_eq!(f.chain.state.balance(&f.user.address()), 9_000 * UNIT);
+
+    // Lock more than the cap allows and the weight stops at the ceiling.
+    let huge = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::Boost {
+                relay: f.relay.address(),
+                amount: 9_000 * UNIT,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![huge]);
+    assert_eq!(
+        f.chain.state.boost_multiplier_of(&f.relay.address()),
+        nocturne_chain::params::BOOST_MAX_PCT
+    );
+}
+
+#[test]
+fn a_boost_takes_a_cut_of_the_relays_receipts() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    for _ in 0..5 {
+        produce(&mut f.chain, &f.validators, vec![]);
+    }
+
+    let boost = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Boost {
+                relay: f.relay.address(),
+                amount: 1_000 * UNIT,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![boost]);
+
+    let booster_before = f.chain.state.balance(&f.user.address());
+    let relay_before = f.chain.state.balance(&f.relay.address());
+    let receipt = receipt_for(&f, epoch_of(f.chain.height()), 1_000, 1_048_576);
+    let amount = receipt.amount();
+    let claim = SignedTx::sign(
+        Tx::new(1, 0, TxKind::ClaimRelay { receipt }),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![claim]);
+
+    // A 2x weight creates `amount` of extra revenue; boosters take 40% of that.
+    let to_booster = f.chain.state.balance(&f.user.address()) - booster_before;
+    let to_relay = f.chain.state.balance(&f.relay.address()) - relay_before;
+    assert_eq!(to_booster, amount * 2 / 5);
+    assert_eq!(to_booster + to_relay, amount);
+}
+
+#[test]
+fn a_boost_escrow_returns_when_the_lock_expires() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let boost = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Boost {
+                relay: f.relay.address(),
+                amount: 500 * UNIT,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![boost]);
+    let locked = f.chain.state.balance(&f.user.address());
+
+    let until = f.chain.state.boosts.values().next().unwrap().expires_at;
+    let mut later = f.chain.state.clone();
+    later.settle_boosts(until - 1);
+    assert_eq!(later.boosts.len(), 1, "the lock is still running");
+    later.settle_boosts(until);
+    assert!(later.boosts.is_empty());
+    assert_eq!(later.balance(&f.user.address()), locked + 500 * UNIT);
+}
+
+#[test]
+fn bids_discover_a_bandwidth_price() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    assert_eq!(
+        f.chain.state.market.clearing_price_per_mb,
+        nocturne_chain::params::MARKET_FLOOR_PRICE
+    );
+
+    let low = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Bid {
+                relay: f.relay.address(),
+                price_per_mb: 10,
+                size_mb: 100,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![low]);
+    assert_eq!(f.chain.state.market.clearing_price_per_mb, 10);
+
+    // A better bid clears higher, and the escrow is held on chain.
+    let bider = Identity::generate();
+    let mut probe = f.chain.state.clone();
+    probe.accounts.insert(
+        bider.address(),
+        Account {
+            pubkey: bider.public_key(),
+            balance: 1_000 * UNIT,
+            ..Default::default()
+        },
+    );
+    let high = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Bid {
+                relay: f.relay.address(),
+                price_per_mb: 50,
+                size_mb: 10,
+            },
+        ),
+        &bider,
+    );
+    probe.apply_tx(&high).unwrap();
+    assert_eq!(probe.market.clearing_price_per_mb, 50);
+    assert_eq!(probe.market.demand_mb, 110);
+    assert_eq!(probe.balance(&bider.address()), 1_000 * UNIT - 500);
+
+    // More capacity than demand drags the price back to the floor.
+    let mut roomy = probe.clone();
+    roomy.relays.get_mut(&f.relay.address()).unwrap().capacity_mbps = 10_000_000;
+    roomy.bids.clear();
+    roomy.recompute_market();
+    assert_eq!(
+        roomy.market.clearing_price_per_mb,
+        nocturne_chain::params::MARKET_FLOOR_PRICE
+    );
+    assert!(roomy.market.supply_mb > 1_000_000);
+}

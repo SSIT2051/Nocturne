@@ -30,6 +30,12 @@ pub struct DevnetOptions {
     pub price_per_mb: u64,
 }
 
+/// Passphrase every devnet identity is derived from. Never use this anywhere
+/// but a disposable local network; it is published on purpose.
+pub const DEVNET_PHRASE: &str = "nocturne devnet only phrase";
+/// Account name of the funded client wallet.
+pub const DEVNET_CLIENT_ACCOUNT: &str = "client";
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -40,12 +46,17 @@ fn now() -> u64 {
 /// Start the local network and keep running.
 pub async fn run(opts: DevnetOptions) -> Result<()> {
     let unit = nocturne_chain::UNITS_PER_TOKEN;
-    let v1 = Identity::generate();
-    let v2 = Identity::generate();
-    let v3 = Identity::generate();
-    let relay_identity = Identity::generate();
+    // Devnet keys come from fixed phrases so a restart keeps the same funded
+    // accounts; that is what makes the web unlock flow demonstrable.
+    let derive = |account: &str| {
+        nocturne_crypto::identity_from_phrase(DEVNET_PHRASE, account).expect("devnet phrase is valid")
+    };
+    let v1 = derive("validator-1");
+    let v2 = derive("validator-2");
+    let v3 = derive("validator-3");
+    let relay_identity = derive("relay");
     let relay_static = StaticKey::generate();
-    let client_identity = Identity::generate();
+    let client_identity = derive("client");
 
     let accounts = vec![
         GenesisAccount {
@@ -97,6 +108,10 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     let rpc_url = format!("http://{}", opts.rpc);
     wait_for_rpc(&rpc_url).await?;
 
+    println!(
+        "devnet client: phrase \"{DEVNET_PHRASE}\" account \"{DEVNET_CLIENT_ACCOUNT}\" address {}",
+        client_identity.address()
+    );
     register_relay(&rpc_url, &relay_identity, &relay_static, &opts).await?;
     wait_for_nonce(&rpc_url, &relay_identity, 1).await?;
 

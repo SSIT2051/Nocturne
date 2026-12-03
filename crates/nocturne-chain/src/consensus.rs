@@ -153,6 +153,8 @@ impl Chain {
     pub fn validate_tx(&self, tx: &SignedTx) -> Result<(), ChainError> {
         let mut probe = self.state.clone();
         probe.settle_unbonding(self.state.height);
+        probe.settle_boosts(self.state.height);
+        probe.settle_bids(self.state.height);
         probe.apply_tx(tx)
     }
 
@@ -181,11 +183,14 @@ impl Chain {
 
         let mut next = self.state.clone();
         next.settle_unbonding(height);
+        next.settle_boosts(height);
+        next.settle_bids(height);
         for tx in &txs {
             next.apply_tx(tx)?;
         }
         next.height = height;
         next.credit_block_rewards(&address, height)?;
+        next.recompute_market();
         next.base_fee = next_base_fee(next.base_fee, fullness_pct(txs.len()));
 
         let fee_total = txs
@@ -263,11 +268,14 @@ impl Chain {
 
         let mut next = self.state.clone();
         next.settle_unbonding(block.header.height);
+        next.settle_boosts(block.header.height);
+        next.settle_bids(block.header.height);
         for tx in &block.txs {
             next.apply_tx(tx)?;
         }
         next.height = block.header.height;
         next.credit_block_rewards(&block.header.proposer, block.header.height)?;
+        next.recompute_market();
         next.base_fee = next_base_fee(next.base_fee, fullness_pct(block.txs.len()));
 
         if next.state_root() != block.header.state_root {

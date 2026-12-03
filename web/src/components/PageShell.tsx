@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { ThemeToggle } from "./ThemeToggle";
+import { UnlockButton } from "./UnlockButton";
 import {
   Boxes,
   Coins,
@@ -163,6 +164,7 @@ export function PageShell({
             </div>
             <div className="flex items-center gap-2">
               <ThemeToggle />
+              <UnlockButton />
               <span className="chip hidden sm:inline-flex">
                 <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
                 NOCT {formatNoctCompact(status.total_supply)}

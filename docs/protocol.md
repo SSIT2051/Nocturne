@@ -18,6 +18,7 @@ so a typo fails to parse instead of sending funds into the void:
 
 ```
 noct1<base32 payload><checksum>
+
 ```
 
 Ephemeral X25519 keys are generated per session and never reused.
@@ -37,6 +38,7 @@ client                                              relay
   |   timestamp, nonce, signature                     |
   |                                                   |
   |========== frames, ChaCha20-Poly1305 =============>|
+
 ```
 
 The signature covers a transcript that includes both static keys, so a relay
@@ -50,6 +52,7 @@ ephemeral key, so a stolen static key alone does not decrypt recorded sessions:
 dh1 = X25519(eph_client, static_relay)
 dh2 = X25519(static_client, eph_relay)
 dh3 = X25519(eph_client, eph_relay)
+
 ```
 
 HKDF-SHA256 over `dh1 || dh2 || dh3` with the transcript hash as `info` yields
@@ -86,6 +89,7 @@ session_id, epoch,
 bytes_up, bytes_down,
 price_per_mb, issued_at,
 relay_sig, client_sig
+
 ```
 
 Both signatures cover the same message, which excludes the signatures
@@ -114,6 +118,7 @@ cannot be drained by a forged receipt and a relay cannot mint tokens.
 
 ```
 SignedTx { tx: Tx { chain_id, nonce, kind, fee }, public_key, signature }
+
 ```
 
 `chain_id` is mixed into the signature, so a transaction signed for a testnet
@@ -141,6 +146,7 @@ Proposer selection is stake-weighted and seeded by the parent hash:
 
 ```
 score(v) = BLAKE3(parent_hash || height || v.address) weighted by stake
+
 ```
 
 Any validator can verify who should have proposed a block without coordination.
@@ -160,6 +166,7 @@ mismatch, which catches any divergence between nodes.
 reward          = min(block_reward(height), cap - total_supply)
 relay_pool     += reward * 20%
 proposer       += reward * 80% + fees
+
 ```
 
 Fees are not burned. Burned supply comes only from slashing.
@@ -170,6 +177,7 @@ A browser cannot speak SOCKS5 without an extension, and forcing people to instal
 a system proxy is how private networks lose users. So the client listens twice:
 
 * `nocturne socks` binds SOCKS5 on `127.0.0.1:1080` for apps that support it.
+
 * The same process binds an HTTP proxy on `127.0.0.1:8080` and speaks `CONNECT`,
   which every browser understands.
 
@@ -188,3 +196,22 @@ Nothing is stored: the same words produce the same address on any device, and
 the node exposes `/v1/identity/derive` for the web UI to preview an address
 before the user commits. The trade-off is honest - a weak phrase is a weak key,
 which is why the minimum is 12 characters and the UI asks for four random words.
+
+## Unlocking an account, not logging into a service
+
+There is no account record anywhere. `POST /v1/auth/unlock` takes a phrase,
+stretches it with Argon2id on the local node, and returns a bearer token that
+lives for an hour:
+
+```
+POST /v1/auth/unlock  {"phrase": "...", "account": "browse"}
+  -> {"token": "...", "address": "noct1...", "expires_at": 1796307198}
+
+POST /v1/tx/boost     Authorization: Bearer <token>
+  {"relay": "noct1...", "amount": 10000000000}
+
+```
+
+The token only unlocks endpoints that sign for the user - boost, bid - and it is
+minted only for a caller that can already reach the node on loopback. The tab
+holds the token, never the key.
