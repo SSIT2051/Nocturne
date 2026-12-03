@@ -131,7 +131,7 @@ jobs:
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends xvfb xauth libfuse2 \
                 libfontconfig1 libfribidi0 libharfbuzz0b libfreetype6 libexpat1 \
-                libegl1 libgl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
+                libegl1 libgles2 libgl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
                 libwayland-client0 zlib1g libgmp10 libgpg-error0 libcom-err2 \
                 libuuid1 libblkid1 libselinux1 libpcre2-8-0 libzstd1 liblzma5 \
                 libgcrypt20 libsystemd0 libcap2 liblz4-1 > /dev/null
