@@ -87,6 +87,25 @@ jobs:
           tar -C squashfs-root -czf "Nocturne_${VERSION}_linux-x86_64.tar.gz" .
           ls -lh ./*.tar.gz
 
+      - name: Prove the Linux build runs without GTK or WebKit installed
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/target/release/bundle/appimage:/artifacts:ro" debian:12 \
+            bash -c '
+              set -euo pipefail
+              apt-get update -qq
+              apt-get install -y -qq xvfb xauth libfuse2 libegl1 libgl1 > /dev/null
+              mkdir -p /tmp/app && cd /tmp/app
+              tar xzf /artifacts/Nocturne_*_linux-x86_64.tar.gz
+              rc=0
+              timeout 30 xvfb-run -a env WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+                LIBGL_ALWAYS_SOFTWARE=1 ./AppRun > run.log 2>&1 || rc=$?
+              echo "bare debian exit=$rc"
+              tail -5 run.log || true
+              test "$rc" -eq 0 || test "$rc" -eq 124
+            '
+
       - uses: actions/upload-artifact@v4
         with:
           name: nocturne-${{ matrix.os }}
