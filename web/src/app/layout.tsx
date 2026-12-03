@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ConnectionProvider } from "@/lib/connection";
+import { ProfileProvider } from "@/lib/profile";
+import { SettingsProvider } from "@/lib/settings";
 
 export const metadata: Metadata = {
   title: "Nocturne — private internet, paid in NOCT",
@@ -28,7 +30,11 @@ export default function RootLayout({
         }}
       />
       <body className="font-sans antialiased">
-        <ConnectionProvider>{children}</ConnectionProvider>
+        <ProfileProvider>
+          <SettingsProvider>
+            <ConnectionProvider>{children}</ConnectionProvider>
+          </SettingsProvider>
+        </ProfileProvider>
       </body>
     </html>
   );
