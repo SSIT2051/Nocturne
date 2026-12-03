@@ -280,7 +280,22 @@ impl App {
                     .size(14.0)
                     .color(MUTED),
                 );
-                ui.add_space(26.0);
+                ui.add_space(18.0);
+                panel(ui, |ui| {
+                    ui.label(RichText::new("Free, open source, and yours").size(12.0).strong());
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "No account, no telemetry, no subscription. The source is \
+                             published, so you can read what runs and rebuild it. Relays \
+                             are volunteers; the ledger only moves value between people \
+                             who chose to earn it.",
+                        )
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                });
+                ui.add_space(18.0);
                 if primary(ui, "Get started").clicked() {
                     self.step = 1;
                 }
