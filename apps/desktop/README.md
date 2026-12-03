@@ -35,8 +35,30 @@ cd apps/desktop
 npm run build
 ```
 
-Bundles land in `src-tauri/target/release/bundle/`.
+Bundles land in `target/release/bundle/` at the repository root: `.deb` and
+`.rpm` on Linux, `.dmg` on macOS, `.msi`/`.exe` on Windows.
 
-The desktop build is not exercised in CI yet because the Tauri system
-dependencies are heavy; the tunnel itself is covered by `nocturne-tunnel`'s
-integration tests.
+Linux needs the WebKit and GTK development packages:
+
+```bash
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+```
+
+## Android
+
+The same interface ships as an APK. One-time setup needs a JDK 17, the Android
+SDK with `platforms;android-34`, `build-tools;34.0.0` and an NDK, plus the Rust
+targets:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi \
+  i686-linux-android x86_64-linux-android
+npm run android:init
+npm run android:build
+```
+
+`NDK_HOME` must point at the installed NDK. The APK lands in
+`src-tauri/gen/android/app/build/outputs/apk/`. `.github/workflows/build.yml`
+does this on every push, alongside the three desktop installers, and uploads
+each artifact.
