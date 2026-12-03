@@ -20,6 +20,10 @@ pub struct Profile {
     pub relay_port: u16,
     pub price_per_mb: u64,
     pub dark: bool,
+    /// Comma separated hosts that skip the relay.
+    pub bypass: String,
+    /// Refuse IPv6 destinations instead of leaking them.
+    pub block_ipv6: bool,
 }
 
 impl Default for Profile {
@@ -35,6 +39,8 @@ impl Default for Profile {
             relay_port: 9000,
             price_per_mb: 1_000,
             dark: true,
+            bypass: String::new(),
+            block_ipv6: true,
         }
     }
 }

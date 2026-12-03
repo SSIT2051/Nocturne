@@ -146,6 +146,8 @@ where
 pub const GENERAL_FAILURE: u8 = REPLY_GENERAL_FAILURE;
 /// Reply code for an unreachable destination.
 pub const HOST_UNREACHABLE: u8 = REPLY_HOST_UNREACHABLE;
+/// Reply code for an address family the front end refuses.
+pub const ADDRESS_UNSUPPORTED: u8 = REPLY_ADDRESS_UNSUPPORTED;
 
 #[cfg(test)]
 mod tests {

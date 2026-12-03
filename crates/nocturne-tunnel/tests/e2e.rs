@@ -300,3 +300,50 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
     assert_eq!(snapshot.bytes, 2 * payload.len() as u64);
     assert_eq!(snapshot.earned, 2_000, "one mebibyte at the advertised price");
 }
+
+/// Split tunnelling: a bypassed host is dialled directly and never reaches the
+/// relay, so no receipt is issued for it.
+#[tokio::test]
+async fn bypassed_host_is_dialled_directly() {
+    use nocturne_tunnel::{proxy_one_with, ClientPolicy};
+
+    let echo = echo_server().await;
+    let (relay, mut receipts) = start_relay(1_000).await;
+
+    let cfg = Arc::new(ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: relay.static_key.public_key(),
+        relay_identity: relay.identity.public_key(),
+        relay_addr: relay.addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+    });
+    let policy = Arc::new(ClientPolicy {
+        bypass: vec!["127.0.0.1".into()],
+        block_ipv6: true,
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cfg_clone = cfg.clone();
+    let policy_clone = policy.clone();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = proxy_one_with(&cfg_clone, socket, &policy_clone).await;
+    });
+
+    let mut app = TcpStream::connect(addr).await.unwrap();
+    assert!(socks_request(&mut app, echo).await);
+    app.write_all(b"direct").await.unwrap();
+    let mut echoed = [0u8; 6];
+    app.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"direct");
+    app.shutdown().await.unwrap();
+
+    // The relay must not have seen this flow.
+    assert!(
+        timeout(Duration::from_millis(500), receipts.recv()).await.is_err(),
+        "a bypassed flow must not reach the relay"
+    );
+}
