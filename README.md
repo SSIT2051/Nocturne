@@ -234,6 +234,21 @@ The HTTP front end speaks `CONNECT`, which every browser understands, so nothing
 has to be installed to browse through a relay. Both front ends share the same
 session code, so accounting and receipts are identical.
 
+## Download
+
+Every push builds all four surfaces and publishes them to
+[releases](https://github.com/SSIT2051/Nocturne/releases):
+
+| Platform | Package |
+| --- | --- |
+| Linux | `.deb`, `.rpm`, `.AppImage` |
+| macOS | `.dmg` (Apple silicon; build on an Intel mac for x86) |
+| Windows | `.msi`, `-setup.exe` |
+| Android | universal `.apk` (arm64-v8a, armeabi-v7a, x86, x86_64) |
+
+The packages are unsigned, so Windows SmartScreen and Android will warn once
+until a signing key is added.
+
 ## Boosting and the market
 
 Two things make the token do work rather than sit in a wallet:
