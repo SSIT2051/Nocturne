@@ -6,6 +6,23 @@ on:
   workflow_dispatch:
 
 jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Install interface dependencies
+        run: npm --prefix web ci
+      - name: Unit and integration tests
+        run: cargo test --workspace --exclude nocturne-desktop
+      - name: Live devnet, unlock, boost, bid and tunnel
+        run: SKIP_TESTS=1 ./scripts/verify.sh
+
   desktop:
     name: desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
