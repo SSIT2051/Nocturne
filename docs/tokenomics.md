@@ -27,7 +27,7 @@ it actually used.
 | --- | --- |
 | Hard cap | 100,000,000 NOCT |
 | Decimals | 8 |
-| Genesis | 15.5% of the cap in the devnet fixture, configurable per network |
+| Genesis | ~169,000 NOCT in the devnet fixture, configurable per network |
 | Epoch | 720 blocks (~24h at 120s) |
 | Block reward | none; emission is minted once per epoch |
 | Epoch emission base | 500 NOCT, halving every 365 epochs |
