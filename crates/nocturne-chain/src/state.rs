@@ -1003,14 +1003,16 @@ impl State {
         if self.slashed_relays.contains(&relay) {
             return Err(ChainError::RelaySlashed);
         }
-        let channel = self
-            .channels
-            .get(&proof.ack_a.channel_id)
-            .ok_or(ChainError::UnknownChannel)?;
-        if channel.relay != relay {
-            return Err(ChainError::BadFraudProof(
-                "channel belongs to a different relay".into(),
-            ));
+        // The channel may already have been closed. The two signed
+        // acknowledgements are the proof; if the channel is still present it
+        // must belong to the accused relay, but a closed channel must not let
+        // an equivocating relay escape the slash.
+        if let Some(channel) = self.channels.get(&proof.ack_a.channel_id) {
+            if channel.relay != relay {
+                return Err(ChainError::BadFraudProof(
+                    "channel belongs to a different relay".into(),
+                ));
+            }
         }
         let account = self.accounts.get(&relay).ok_or(ChainError::UnknownRelay)?;
         if account.stake == 0 {

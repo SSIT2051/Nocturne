@@ -276,7 +276,7 @@ where
     // The client sends its final cumulative voucher just after Eof, and the
     // Eof branch stops the data loop. Drain that last voucher before the
     // receipt exchange so escrow channels can settle the full session.
-    if !client_gone && latest_voucher.is_none() {
+    if !client_gone && (cfg.require_voucher || latest_voucher.is_some()) {
         for _ in 0..4 {
             match timeout(Duration::from_millis(250), recv_frame(&mut source)).await {
                 Ok(Ok(Some(TunnelFrame::Voucher(voucher)))) => {
