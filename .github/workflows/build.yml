@@ -383,7 +383,8 @@ jobs:
           find artifacts -type f \
             \( -name '*.apk' -o -name '*.aab' -o -name '*.deb' -o -name '*.rpm' \
                -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
-               -o -name 'Nocturne_*.tar.gz' -o -name 'nocturne' \) \
+               -o -name '*.AppImage' -o -name 'Nocturne_*.tar.gz' \
+               -o -name 'nocturne' \) \
             ! -name 'linuxdeploy*' ! -name '*-debug.apk' \
             -exec cp {} release/ \;
           cd release
