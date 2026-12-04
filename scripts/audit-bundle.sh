@@ -28,7 +28,7 @@ cp "$ROOT/docs/audit-report.md" "$ROOT/docs/external-audit.md" \
 [ -f /tmp/nocturne-test.log ] && cp /tmp/nocturne-test.log "$WORK/bundle/tests.log"
 [ -f /tmp/nocturne-verify.log ] && cp /tmp/nocturne-verify.log "$WORK/bundle/verify.log"
 [ -f /tmp/nocturne-public4.log ] && cp /tmp/nocturne-public4.log "$WORK/bundle/public-testnet.log"
-for log in /tmp/verify-release-rc3.log /tmp/verify-release-rc5.log; do
+for log in /tmp/verify-release-rc3.log /tmp/verify-release-rc5.log /tmp/verify-release-rc6.log; do
   [ -f "$log" ] && cp "$log" "$WORK/bundle/release-verify.log"
 done
 ( cd "$ROOT" && cargo audit ) >"$WORK/bundle/cargo-audit.log" 2>&1 || true
