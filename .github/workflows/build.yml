@@ -292,10 +292,14 @@ jobs:
 
       - name: Boot the APK on an Android emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # Hosted runners without /dev/kvm must opt into TCG explicitly.
+          ANDROID_I_WANT_MY_TCG: yes
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
+          emulator-boot-timeout: 1200
           disable-animations: true
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
