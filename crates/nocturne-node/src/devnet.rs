@@ -95,7 +95,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     ];
     let (state, genesis_block) = genesis(&accounts, now());
     let chain = Chain::from_genesis(state, genesis_block);
-    let node = AppState::from_chain(&opts.data_dir, chain, vec![], opts.rpc_token.clone())?;
+    let node = AppState::from_chain(&opts.data_dir, chain, vec![], None, opts.rpc_token.clone())?;
     node.persist().await?;
 
     tokio::spawn(rpc::serve(node.clone(), opts.rpc));

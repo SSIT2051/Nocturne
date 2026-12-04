@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use nocturne_chain::{Block, Vote};
 use nocturne_crypto::Identity;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::state::AppState;
@@ -69,11 +70,12 @@ async fn tick(state: &Arc<AppState>, identity: &Identity) -> Result<()> {
 }
 
 async fn broadcast(state: &Arc<AppState>, block: &Block, vote: &Vote) {
-    if state.peers.is_empty() {
+    let peers = state.peers.snapshot().await;
+    if peers.is_empty() {
         return;
     }
     let client = reqwest::Client::new();
-    for peer in state.peer_health.due(&state.peers) {
+    for peer in state.peer_health.due(&peers) {
         let block_url = format!("{}/v1/block", peer.trim_end_matches('/'));
         let started = Instant::now();
         match client.post(&block_url).json(block).send().await {
@@ -119,7 +121,8 @@ pub async fn run_voter(state: Arc<AppState>, identity: Identity, interval: Durat
             }
             vote
         };
-        for peer in state.peer_health.due(&state.peers) {
+        let peers = state.peers.snapshot().await;
+        for peer in state.peer_health.due(&peers) {
             let url = format!("{}/v1/vote", peer.trim_end_matches('/'));
             let started = Instant::now();
             match reqwest::Client::new().post(&url).json(&vote).send().await {
@@ -139,7 +142,8 @@ pub async fn run_sync(state: Arc<AppState>, interval: Duration) {
     let mut ticker = tokio::time::interval(interval);
     loop {
         ticker.tick().await;
-        for peer in state.peer_health.due(&state.peers) {
+        let peers = state.peers.snapshot().await;
+        for peer in state.peer_health.due(&peers) {
             let next = state.chain.read().await.height() + 1;
             let url = format!("{}/v1/blocks/from/{}", peer.trim_end_matches('/'), next);
             let started = Instant::now();
@@ -171,6 +175,49 @@ pub async fn run_sync(state: Arc<AppState>, interval: Duration) {
                         tracing::info!(height = block.header.height, peer, "synced block");
                     }
                     Err(_) => break,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PeersResponse {
+    peers: Vec<String>,
+}
+
+/// Ask peers for their peer lists and merge new URLs into the peer book.
+///
+/// A node only needs one reachable seed. That seed returns its advertised URL
+/// and the peers it knows, so the new node can join the rest of the network
+/// without a static list of every operator.
+pub async fn run_discovery(state: Arc<AppState>, interval: Duration) {
+    let client = reqwest::Client::new();
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let peers = state.peers.snapshot().await;
+        for peer in state.peer_health.due(&peers) {
+            let url = format!("{}/v1/peers", peer.trim_end_matches('/'));
+            let started = Instant::now();
+            match client.get(&url).send().await {
+                Ok(response) => match response.json::<PeersResponse>().await {
+                    Ok(body) => {
+                        state.peer_health.success(&peer, started.elapsed());
+                        let added = state.peers.add(body.peers).await;
+                        if added > 0 {
+                            tracing::info!(peer, added, "discovered peers");
+                        }
+                    }
+                    Err(error) => {
+                        state.peer_health.failure(&peer);
+                        tracing::debug!(peer, %error, "peer discovery response was invalid");
+                    }
+                },
+                Err(error) => {
+                    state.peer_health.failure(&peer);
+                    tracing::debug!(peer, %error, "peer discovery request failed");
                 }
             }
         }

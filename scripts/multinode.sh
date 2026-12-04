@@ -41,13 +41,17 @@ done
 for i in 1 2 3; do
   key="$(cat "$WORK/keys/validator-$i.key")"
   peers=()
-  for j in 1 2 3; do
-    if [ "$j" != "$i" ]; then
-      peers+=(--peer "http://127.0.0.1:$((BASE + j))")
-    fi
-  done
+  if [ "$i" -eq 1 ]; then
+    # The seed knows every node. Nodes 2 and 3 only know the seed and must
+    # learn each other through /v1/peers.
+    peers+=(--peer "http://127.0.0.1:$((BASE + 2))")
+    peers+=(--peer "http://127.0.0.1:$((BASE + 3))")
+  else
+    peers+=(--peer "http://127.0.0.1:$((BASE + 1))")
+  fi
   "$BIN" node --data-dir "$WORK/node$i" --key "$key" \
     --rpc "127.0.0.1:$((BASE + i))" --block-time 2 "${peers[@]}" \
+    --advertise "http://127.0.0.1:$((BASE + i))" \
     >"$WORK/node$i.log" 2>&1 &
   PIDS+=("$!")
 done
@@ -64,6 +68,24 @@ for _ in $(seq 1 40); do
 done
 
 sleep 8
+
+# Node 2 was seeded only with node 1. Node 1 advertises node 3, so node 2
+# should have learned node 3 without a static full peer list.
+discovered=0
+for _ in $(seq 1 20); do
+  if curl -sf "http://127.0.0.1:$((BASE + 2))/v1/peers" 2>/dev/null \
+    | grep -q "127.0.0.1:$((BASE + 3))"; then
+    discovered=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$discovered" -eq 1 ]; then
+  pass "node2 discovered node3 through the seed's /v1/peers"
+else
+  fail "node2 did not discover node3"
+fi
+
 HEIGHTS=()
 FINALIZED=()
 for i in 1 2 3; do

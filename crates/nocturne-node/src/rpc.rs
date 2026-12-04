@@ -31,6 +31,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/status", get(status))
+        .route("/v1/peers", get(peers))
         .route("/v1/blocks", get(blocks))
         .route("/v1/blocks/from/:height", get(blocks_from))
         .route("/v1/blocks/:height", get(block_at))
@@ -104,6 +105,7 @@ struct StatusResponse {
     relays: usize,
     channels: usize,
     next_proposer: Option<String>,
+    peers: usize,
     mempool: usize,
     base_fee: u64,
     emission_pct: u64,
@@ -112,6 +114,19 @@ struct StatusResponse {
     epoch_emission: u128,
     epoch_bytes: u64,
     max_supply: u128,
+}
+
+#[derive(Serialize)]
+struct PeersResponse {
+    peers: Vec<String>,
+    advertise: Option<String>,
+}
+
+async fn peers(State(state): State<Arc<AppState>>) -> ApiResult<PeersResponse> {
+    Ok(Json(PeersResponse {
+        peers: state.peers.advertised().await,
+        advertise: state.peers.advertise().map(str::to_string),
+    }))
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse> {
@@ -142,6 +157,7 @@ async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse>
         relays: chain.state.relays.len(),
         channels: chain.state.channels.len(),
         next_proposer: chain.next_proposer().map(|a| a.to_string()),
+        peers: state.peers.snapshot().await.len(),
         mempool,
         base_fee: chain.state.base_fee,
         emission_pct: (epoch_emission as u128 * 100
@@ -759,12 +775,12 @@ async fn gossip_tx(
 }
 
 async fn broadcast_tx(state: &Arc<AppState>, tx: &SignedTx) {
-    let peers = state.peers.clone();
+    let peers = state.peers.snapshot().await;
     if peers.is_empty() {
         return;
     }
     let client = reqwest::Client::new();
-    for peer in peers {
+    for peer in state.peer_health.due(&peers) {
         let url = format!("{}/v1/gossip/tx", peer.trim_end_matches('/'));
         if let Err(error) = client.post(&url).json(tx).send().await {
             tracing::debug!(peer, %error, "transaction gossip failed");

@@ -222,7 +222,7 @@ docs/                protocol, threat model, tokenomics, upgrade spec
 ## Development
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 167 tests
+cargo test --workspace --exclude nocturne-desktop   # 170 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
@@ -275,8 +275,11 @@ cargo ndk -t arm64-v8a -t x86_64 \
 cd apps/android && gradle assembleDebug
 ```
 
-The packages are unsigned, so Windows SmartScreen and Android will warn once
-until a signing key is added.
+Tag releases publish `SHA256SUMS`, GitHub build-provenance attestations and
+keyless Sigstore bundles for every artifact. Platform-native signing
+(Authenticode, Apple notarization and an Android release key) still needs the
+owner's certificates, so SmartScreen and Android may warn until those are
+configured.
 
 The AppImage bundles the interface, the Rust shell, WebKit and GTK inside one
 squashfs image, so it does not depend on a particular distribution's layout. It
@@ -364,8 +367,10 @@ gated by an independent audit. Specifically:
 - Block, vote and transaction gossip run over the `--peer` RPC links. Three
   independent node processes, each with its own chain file, converge and
   finalize in `scripts/multinode.sh` (also run by `verify.sh`). Peer health uses
-  exponential backoff and latency tracking. A public network still needs
-  operator onboarding and peer discovery.
+  exponential backoff and latency tracking. Nodes discover peers through
+  `/v1/peers`: seed a node with one reachable peer and it learns the rest.
+  Operator onboarding, TLS, systemd and the production checklist are in
+  [`docs/operators.md`](docs/operators.md).
 - Relay claims, settlements and hosted desktop/mobile claims use the shared
   `nocturne-wal` durable queue.
 - The relay registry trusts the endpoint a relay advertises.
@@ -375,14 +380,13 @@ gated by an independent audit. Specifically:
   tunnel in-process. CI tests it, builds it on all three systems and launches
   it under Xvfb on Linux. `apps/android` is the native phone client and
   `apps/desktop` is the Tauri shell that still packages the web export. CI
-  builds the AppImage, smoke-tests it headless and builds the native APK with
-  both ABIs. See `docs/platforms.md`.
+  builds the AppImage, smoke-tests it headless, builds the native APK with both
+  ABIs and boots it on an API 34 emulator. See `docs/platforms.md`.
 - On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
   nothing leaves the device unsealed. Apps fall back to TCP.
 
-The next milestones are public validator onboarding, an Android emulator smoke
-test, a light client for mobile and an external audit of the handshake, receipt
-and voucher logic.
+The next milestones are a light client for mobile, platform-native release
+signing and an external audit of the handshake, receipt and voucher logic.
 
 ## License
 

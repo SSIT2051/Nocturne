@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use nocturne_chain::{Chain, SignedTx};
 
 use crate::auth::Sessions;
-use crate::peer::PeerManager;
+use crate::peer::{PeerBook, PeerManager};
 use tokio::sync::RwLock;
 
 /// Everything a running node shares between tasks.
@@ -21,8 +21,8 @@ pub struct AppState {
     pub mempool: RwLock<Vec<SignedTx>>,
     /// Directory holding the chain file.
     pub data_dir: PathBuf,
-    /// Peers to gossip with.
-    pub peers: Vec<String>,
+    /// Peers to gossip with, including peers learned from discovery.
+    pub peers: PeerBook,
     /// Per-peer health, backoff and latency.
     pub peer_health: PeerManager,
     /// Unlocked accounts, keyed by bearer token.
@@ -69,6 +69,7 @@ impl AppState {
     pub fn open(
         data_dir: impl AsRef<Path>,
         peers: Vec<String>,
+        advertise: Option<String>,
         rpc_token: Option<String>,
     ) -> Result<Arc<Self>> {
         let data_dir = data_dir.as_ref().to_path_buf();
@@ -85,7 +86,7 @@ impl AppState {
             chain: RwLock::new(chain),
             mempool: RwLock::new(Vec::new()),
             data_dir,
-            peers,
+            peers: PeerBook::new(peers, advertise),
             peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,
@@ -99,6 +100,7 @@ impl AppState {
         data_dir: impl AsRef<Path>,
         chain: Chain,
         peers: Vec<String>,
+        advertise: Option<String>,
         rpc_token: Option<String>,
     ) -> Result<Arc<Self>> {
         let data_dir = data_dir.as_ref().to_path_buf();
@@ -108,7 +110,7 @@ impl AppState {
             chain: RwLock::new(chain),
             mempool: RwLock::new(Vec::new()),
             data_dir,
-            peers,
+            peers: PeerBook::new(peers, advertise),
             peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,

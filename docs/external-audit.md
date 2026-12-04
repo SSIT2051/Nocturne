@@ -28,7 +28,7 @@ independence, adversarial review or sign-off that a mainnet launch needs.
    - Transaction validation, nonce/fee handling and atomic application.
    - Supply cap, BME emission, burn accounting and `u128` arithmetic.
    - Proposer selection, vote threshold, finality and slashing.
-   - Multi-process sync and peer backoff.
+   - Multi-process sync, peer backoff and `/v1/peers` discovery.
 4. **Economics**
    - Tier-1 reputation-only claims.
    - Tier-2 85/10/5 split.
@@ -37,30 +37,35 @@ independence, adversarial review or sign-off that a mainnet launch needs.
 5. **Clients and operations**
    - Desktop/Android hosted-claim WAL and nonce handling.
    - RPC authentication, CORS, rate limits and token handling.
-   - Release packaging and the Tauri/Android runtime smoke tests.
+   - Peer discovery poisoning and peer-book limits.
+   - Release packaging, checksums, Sigstore bundles and provenance.
+   - Tauri, Android emulator and operator onboarding paths.
 
 ## Reproducible evidence
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 167 tests
+cargo test --workspace --exclude nocturne-desktop   # 170 tests
 cargo clippy --workspace --exclude nocturne-desktop --all-targets
 cargo fmt --all -- --check
 cargo audit
 ./scripts/verify.sh                                # 36 live checks
-./scripts/multinode.sh                             # three-process consensus
+./scripts/multinode.sh                             # consensus plus discovery
 ```
 
 The CI workflow `.github/workflows/build.yml` additionally builds the Tauri
 AppImage, smoke-tests it headless, builds the native Compose APK with
-`arm64-v8a` and `x86_64`, and uploads both artifacts.
+`arm64-v8a` and `x86_64`, boots that APK on an API 34 x86_64 emulator, and
+publishes a tag release with `SHA256SUMS`, GitHub build-provenance attestations
+and keyless Sigstore bundles. `docs/operators.md` is the operator onboarding
+path.
 
 ## Out of scope
 
 - Mainnet economic calibration.
 - Legal and regulatory review.
 - Hosted infrastructure operated by third parties.
-- Android emulator or physical-device testing (CI builds and packages the APK,
-  but does not boot it).
+- Physical-device testing on real Android hardware (CI boots the APK on an
+  emulator).
 
 ## Required deliverables from an auditor
 

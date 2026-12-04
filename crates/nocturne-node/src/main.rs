@@ -115,9 +115,13 @@ enum Command {
         key: String,
         #[arg(long, default_value = "127.0.0.1:8545")]
         rpc: SocketAddr,
-        /// Peer RPC base URLs to sync and gossip with.
+        /// Peer RPC base URLs to sync, gossip and discover with. One reachable
+        /// seed is enough; the node asks it for `/v1/peers`.
         #[arg(long)]
         peer: Vec<String>,
+        /// Public RPC URL this node advertises in `/v1/peers`.
+        #[arg(long)]
+        advertise: Option<String>,
         #[arg(long, default_value_t = nocturne_chain::params::TARGET_BLOCK_TIME_SECS)]
         block_time: u64,
         /// Bearer token required for mutating RPC calls.
@@ -441,12 +445,17 @@ async fn main() -> Result<()> {
             key,
             rpc,
             peer,
+            advertise,
             block_time,
             rpc_token,
         } => {
             let identity = parse_key(&key)?;
-            let node =
-                state::AppState::open(&data_dir, peer.clone(), effective_token(rpc_token, rpc))?;
+            let node = state::AppState::open(
+                &data_dir,
+                peer.clone(),
+                advertise,
+                effective_token(rpc_token, rpc),
+            )?;
             tracing::info!(
                 address = %identity.address(),
                 height = node.chain.read().await.height(),
@@ -456,6 +465,10 @@ async fn main() -> Result<()> {
                 tokio::spawn(validator::run_sync(
                     node.clone(),
                     Duration::from_millis(1_500),
+                ));
+                tokio::spawn(validator::run_discovery(
+                    node.clone(),
+                    Duration::from_secs(3),
                 ));
             }
             tokio::spawn(validator::run(

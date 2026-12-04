@@ -49,6 +49,10 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 32 | Medium | Peer sync and gossip hammered every configured peer with no health state. | `PeerManager` tracks consecutive failures, exponential backoff (1s to 60s) and latency; sync, block/vote gossip and transaction gossip skip backed-off peers. | `peer::tests` |
 | 33 | High | Consensus was only exercised with three validators in one process. | `genesis --validators N --key-dir` creates a multi-validator chain. `scripts/multinode.sh` starts three independent node processes, each with its own chain file, and proves height convergence and finality. | `scripts/multinode.sh`, `verify.sh` |
 | 34 | Medium | Tauri and Android runtimes were not exercised in this environment. | The Tauri shell builds after installing WebKit/GTK and stays up under Xvfb. CI builds the AppImage, smoke-tests it headless, builds the native Compose APK with both ABIs and uploads it. | `cargo check -p nocturne-desktop`, `xvfb-run`, `.github/workflows/build.yml` |
+| 35 | High | A public network had no discovery path: every node needed a static list of every peer. | `PeerBook` plus `/v1/peers` and a discovery loop. A node seeded with one reachable peer learns the rest; `--advertise` publishes its own URL. The peer set is deduplicated, URL-normalized and capped. | `peer::tests::peer_book_*`, `scripts/multinode.sh` discovery assertion |
+| 36 | Medium | The Android APK was built but never booted, so a JNI or Compose startup failure could reach users. | CI installs the native APK on an API 34 x86_64 emulator, launches `MainActivity`, asserts it is the resumed activity and fails on an `AndroidRuntime` fatal exception. | `.github/workflows/build.yml` `android-native` job |
+| 37 | Medium | Release packages had no checksums, signatures or provenance. | Tag builds publish a `SHA256SUMS` manifest, GitHub build-provenance attestations and keyless Sigstore bundles for every artifact. The release job verifies each bundle before publishing. | `.github/workflows/build.yml` `release` job |
+| 38 | Low | Operators had no onboarding runbook for keys, TLS, seeds, systemd, monitoring and upgrades. | Added `docs/operators.md` with a genesis ceremony, node startup, discovery, firewall/TLS, relay registration, systemd unit, upgrade procedure and production checklist. | `docs/operators.md` |
 
 ## New protocol work
 
@@ -69,6 +73,10 @@ The upgrade adds, and tests:
   and the 85% relay share;
 * `u128` supply accounting with a hard cap enforced at the mint site;
 * a durable relay WAL that retries claims and settlements after an RPC outage;
+* public peer discovery through `/v1/peers`, a deduplicated peer book and a
+  one-seed bootstrap path;
+* keyless Sigstore signatures, build-provenance attestations and checksums for
+  every release artifact;
 * a `genesis` command that bootstraps a real validator set from a phrase;
 * challenge-response authentication so a client can prove key ownership without
   sending a phrase to the node;
@@ -102,14 +110,20 @@ The upgrade adds, and tests:
   voucher epoch; the devnet channel config is static.
 * The desktop Tauri build requires system WebKit/GTK libraries; the CLI and
   tests do not. CI installs them and smoke-tests the AppImage headless.
-* Android runtime testing needs an emulator or device; CI builds and packages
-  the APK with both ABIs but does not boot an emulator.
+* CI boots the native APK on an API 34 x86_64 emulator, but there is no
+  physical-device test on real Android hardware.
+* Release artifacts have checksums, provenance attestations and keyless
+  Sigstore bundles, but platform-native signing still needs the owner's
+  Authenticode, Apple and Android release certificates.
+* Peer discovery is URL-based and unauthenticated. The peer book is bounded and
+  deduplicated, but an attacker who controls a seed can bias which peers a new
+  node learns about.
 
 ## How to reproduce
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 167 tests
-cargo clippy --workspace --exclude nocturne-desktop --all-targets
+cargo test --workspace --exclude nocturne-desktop   # 170 tests
+cargo clippy --workspace --all-targets -- -D warnings
 cargo audit                                        # no vulnerabilities
 ./scripts/verify.sh                                # 36 live checks
 ```

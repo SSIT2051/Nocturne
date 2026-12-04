@@ -3,6 +3,7 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -289,6 +290,33 @@ jobs:
           unzip -l "$APK" | grep -q "classes.dex"
           ls -lh "$APK"
 
+      - name: Boot the APK on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -camera-back none -camera-front none
+          script: |
+            set -euo pipefail
+            APK=$(find apps/android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+            adb install -r "$APK"
+            adb shell am start -W -n network.nocturne.app/.MainActivity
+            sleep 5
+            adb shell pidof network.nocturne.app
+            adb shell dumpsys activity activities \
+              | grep -E "mResumedActivity|topResumedActivity" \
+              | grep -q network.nocturne.app
+            adb logcat -d -s AndroidRuntime:E > logcat.txt
+            if grep -q "FATAL EXCEPTION" logcat.txt; then
+              cat logcat.txt
+              exit 1
+            fi
+            echo "MainActivity resumed without an AndroidRuntime crash"
+
       - uses: actions/upload-artifact@v4
         with:
           name: nocturne-android-native
@@ -339,5 +367,58 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: nocturne-${{ matrix.os }}
+          name: nocturne-native-${{ matrix.os }}
           path: artifact/*
+
+  release:
+    name: signed release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, android, android-native, desktop-native]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: nocturne-*
+          merge-multiple: false
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          find artifacts -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: artifacts/**/*
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign every artifact keylessly
+        run: |
+          set -euo pipefail
+          mkdir -p signatures
+          find artifacts -type f -print0 | while IFS= read -r -d '' file; do
+            name="$(printf '%s' "$file" | tr '/' '_')"
+            cosign sign-blob --yes --bundle "signatures/${name}.sigstore" "$file"
+            cosign verify-blob --bundle "signatures/${name}.sigstore" \
+              --certificate-identity-regexp "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/build.yml@.*" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$file"
+          done
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          files: |
+            artifacts/**/*
+            signatures/*.sigstore
+            SHA256SUMS

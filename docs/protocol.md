@@ -210,6 +210,12 @@ accepted transactions to its peers. `/v1/gossip/tx` accepts a signed
 transaction from a peer, validates it, adds it to the mempool and rebroadcasts
 once. `/v1/blocks/from/:height` lets a lagging node catch up.
 
+`GET /v1/peers` returns the node's peer book plus the URL passed to
+`--advertise`. Every node polls its peers' `/v1/peers` every three seconds and
+merges new URLs, so one reachable seed is enough to join the network. The peer
+book normalizes trailing slashes, rejects non-HTTP URLs, drops duplicates,
+never adds the node's own advertised URL and caps the set at 64 peers.
+
 A relay can forward a session to a second relay with `--upstream`. The entry
 relay authenticates the client, opens a client session to the exit relay and
 pumps frames between the two. The exit relay sees the entry relay as its client
