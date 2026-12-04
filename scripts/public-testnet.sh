@@ -53,8 +53,14 @@ start_node() {
 
 BIND1="127.0.0.1:$BASE"
 BIND2="127.0.0.1:$((BASE + 1))"
-case "$SEED_URL" in https://*) BIND1="0.0.0.0:$BASE" ;; esac
-case "$SECONDARY_URL" in https://*) BIND2="0.0.0.0:$((BASE + 1))" ;; esac
+case "$SEED_URL" in
+  http://127.0.0.1*|http://localhost*) ;;
+  *) BIND1="0.0.0.0:$BASE" ;;
+esac
+case "$SECONDARY_URL" in
+  http://127.0.0.1*|http://localhost*) ;;
+  *) BIND2="0.0.0.0:$((BASE + 1))" ;;
+esac
 
 start_node 1 "$BIND1" "$SEED_URL" --peer "$SECONDARY_URL" --peer "$THIRD_URL"
 start_node 2 "$BIND2" "$SECONDARY_URL" --peer "$SEED_URL"
