@@ -191,8 +191,14 @@ impl<'a, D: DeviceIo> TxToken for TunTxToken<'a, D> {
 }
 
 impl<D: DeviceIo> Device for TunDevice<D> {
-    type RxToken<'b> = TunRxToken where Self: 'b;
-    type TxToken<'b> = TunTxToken<'b, D> where Self: 'b;
+    type RxToken<'b>
+        = TunRxToken
+    where
+        Self: 'b;
+    type TxToken<'b>
+        = TunTxToken<'b, D>
+    where
+        Self: 'b;
 
     fn receive(&mut self, _timestamp: Instant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         let packet = self.rx.pop_front()?;

@@ -14,6 +14,14 @@ use crate::socks5::Target;
 
 /// Whether `ip` is a public unicast address a relay may dial.
 pub fn is_public_ip(ip: IpAddr) -> bool {
+    // IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) must be judged by their
+    // embedded IPv4 address, otherwise loopback and RFC1918 destinations slip
+    // through the IPv6 branch.
+    if let IpAddr::V6(v6) = ip {
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            return is_public_ip(IpAddr::V4(v4));
+        }
+    }
     match ip {
         IpAddr::V4(v4) => {
             !(v4.is_private()
@@ -81,6 +89,27 @@ mod tests {
         assert!(!is_public_ip(IpAddr::V6(Ipv6Addr::new(
             0xfd00, 0, 0, 0, 0, 0, 0, 1
         ))));
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_judged_as_ipv4() {
+        let mapped = |a: u8, b: u8, c: u8, d: u8| {
+            IpAddr::V6(Ipv6Addr::new(
+                0,
+                0,
+                0,
+                0,
+                0,
+                0xffff,
+                u16::from(a) << 8 | u16::from(b),
+                u16::from(c) << 8 | u16::from(d),
+            ))
+        };
+        assert!(!is_public_ip(mapped(127, 0, 0, 1)));
+        assert!(!is_public_ip(mapped(10, 0, 0, 1)));
+        assert!(!is_public_ip(mapped(192, 168, 1, 1)));
+        assert!(!is_public_ip(mapped(169, 254, 1, 1)));
+        assert!(is_public_ip(mapped(93, 184, 216, 34)));
     }
 
     #[test]

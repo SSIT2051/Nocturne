@@ -28,7 +28,9 @@ pub fn connect(socks: SocketAddr, target: &SocksTarget) -> io::Result<TcpStream>
     let mut greeting = [0u8; 2];
     stream.read_exact(&mut greeting)?;
     if greeting != [0x05, 0x00] {
-        return Err(io::Error::other("socks: no acceptable authentication method"));
+        return Err(io::Error::other(
+            "socks: no acceptable authentication method",
+        ));
     }
 
     let mut request = Vec::with_capacity(7 + target.host.len());

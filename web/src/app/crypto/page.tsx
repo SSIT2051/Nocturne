@@ -103,12 +103,15 @@ export default function CryptoPage() {
                 {
                   icon: Flame,
                   label: "Burned",
-                  value: formatNoct(status.burned, 2),
+                  value: formatNoct(status.total_burned ?? status.burned, 2),
                 },
                 {
                   icon: Coins,
-                  label: "Supply",
-                  value: formatNoct(status.total_supply, 0),
+                  label: "Circulating",
+                  value: formatNoct(
+                    status.circulating_supply ?? status.total_supply,
+                    0,
+                  ),
                 },
               ].map(({ icon: Icon, label, value }) => (
                 <div
@@ -196,6 +199,15 @@ export default function CryptoPage() {
                 ["Validators", String(status.validators)],
                 ["Staked", `${formatNoct(status.total_staked, 0)} NOCT`],
                 ["Reward pool", `${formatNoct(status.reward_pool, 2)} NOCT`],
+                [
+                  "Epoch emission",
+                  `${formatNoct(status.epoch_emission ?? 0, 2)} NOCT`,
+                ],
+                [
+                  "Epoch burn",
+                  `${formatNoct(status.epoch_burn ?? 0, 2)} NOCT`,
+                ],
+                ["Paid channels", String(status.channels ?? 0)],
               ].map(([label, value]) => (
                 <div key={label} className="flex items-center justify-between">
                   <span className="text-fg/35">{label}</span>

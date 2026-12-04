@@ -131,7 +131,10 @@ mod tests {
         let (token, session) = sessions
             .unlock("correct horse battery staple", "browse")
             .unwrap();
-        assert_eq!(session.address, sessions.identity(&token).unwrap().address().to_string());
+        assert_eq!(
+            session.address,
+            sessions.identity(&token).unwrap().address().to_string()
+        );
         assert!(sessions.revoke(&token));
         assert!(sessions.identity(&token).is_none());
     }

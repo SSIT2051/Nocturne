@@ -11,8 +11,8 @@ use std::time::Duration;
 use eframe::egui;
 use egui::{Color32, RichText};
 use nocturne_native::engine::{Engine, Shared};
-use nocturne_tunnel::ClientPolicy;
 use nocturne_native::profile::{self, Profile};
+use nocturne_tunnel::ClientPolicy;
 
 const BASE950: Color32 = Color32::from_rgb(0x08, 0x08, 0x0A);
 const BASE900: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0F);
@@ -141,7 +141,10 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     ctx.set_visuals(visuals);
 
     let mut fonts = egui::FontDefinitions::default();
-    fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
     ctx.set_fonts(fonts);
 }
 
@@ -176,7 +179,11 @@ impl eframe::App for App {
 
         if !self.profile.onboarded {
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(BASE950).inner_margin(egui::Margin::same(28.0)))
+                .frame(
+                    egui::Frame::none()
+                        .fill(BASE950)
+                        .inner_margin(egui::Margin::same(28.0)),
+                )
                 .show(ctx, |ui| {
                     let width = 560.0_f32;
                     let pad = ((ui.available_width() - width) / 2.0).max(0.0);
@@ -203,7 +210,11 @@ impl eframe::App for App {
             .show(ctx, |ui| self.sidebar(ui));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BASE950).inner_margin(egui::Margin::same(24.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(BASE950)
+                    .inner_margin(egui::Margin::same(24.0)),
+            )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page {
                     Page::Vpn => self.vpn_page(ui),
@@ -282,7 +293,11 @@ impl App {
                 );
                 ui.add_space(18.0);
                 panel(ui, |ui| {
-                    ui.label(RichText::new("Free, open source, and yours").size(12.0).strong());
+                    ui.label(
+                        RichText::new("Free, open source, and yours")
+                            .size(12.0)
+                            .strong(),
+                    );
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
@@ -317,15 +332,25 @@ impl App {
                     .color(MUTED),
                 );
                 ui.add_space(20.0);
-                if choice(ui, "Yes, let me earn NOCT", "Serve peers while idle and collect receipts.", true)
-                    .clicked()
+                if choice(
+                    ui,
+                    "Yes, let me earn NOCT",
+                    "Serve peers while idle and collect receipts.",
+                    true,
+                )
+                .clicked()
                 {
                     self.wants_crypto = Some(true);
                     self.step = 2;
                 }
                 ui.add_space(10.0);
-                if choice(ui, "No, just the VPN", "Connect only. You can turn this on later.", false)
-                    .clicked()
+                if choice(
+                    ui,
+                    "No, just the VPN",
+                    "Connect only. You can turn this on later.",
+                    false,
+                )
+                .clicked()
                 {
                     self.wants_crypto = Some(false);
                     self.step = 2;
@@ -380,7 +405,11 @@ impl App {
                 }
             }
             _ => {
-                ui.label(RichText::new("What should we call you?").size(28.0).strong());
+                ui.label(
+                    RichText::new("What should we call you?")
+                        .size(28.0)
+                        .strong(),
+                );
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("Only used on this device. You can leave it blank.")
@@ -427,7 +456,15 @@ impl App {
 
         panel(ui, |ui| {
             ui.horizontal(|ui| {
-                dot(ui, connected, if connected { "protected" } else { "unprotected" });
+                dot(
+                    ui,
+                    connected,
+                    if connected {
+                        "protected"
+                    } else {
+                        "unprotected"
+                    },
+                );
                 if self.profile.relay_when_idle {
                     ui.add_space(6.0);
                     dot(ui, true, "serving peers");
@@ -478,12 +515,16 @@ impl App {
                 } else {
                     "One click. No account.".to_string()
                 })
-                    .size(11.0)
-                    .color(MUTED),
+                .size(11.0)
+                .color(MUTED),
             );
             if let Some(error) = error {
                 ui.add_space(10.0);
-                ui.label(RichText::new(error).size(12.0).color(Color32::from_rgb(0xFF, 0x6B, 0x6B)));
+                ui.label(
+                    RichText::new(error)
+                        .size(12.0)
+                        .color(Color32::from_rgb(0xFF, 0x6B, 0x6B)),
+                );
             }
         });
 
@@ -574,8 +615,16 @@ impl App {
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                stat(ui, "sessions", &hosted.map(|h| h.sessions).unwrap_or(0).to_string());
-                stat(ui, "forwarded", &human_bytes(hosted.map(|h| h.bytes).unwrap_or(0)));
+                stat(
+                    ui,
+                    "sessions",
+                    &hosted.map(|h| h.sessions).unwrap_or(0).to_string(),
+                );
+                stat(
+                    ui,
+                    "forwarded",
+                    &human_bytes(hosted.map(|h| h.bytes).unwrap_or(0)),
+                );
                 stat(ui, "listening", addr.as_deref().unwrap_or("—"));
             });
         });
@@ -593,7 +642,10 @@ impl App {
             );
             ui.add_space(8.0);
             let mut idle = self.profile.relay_when_idle;
-            if ui.checkbox(&mut idle, "Serve peers while disconnected").changed() {
+            if ui
+                .checkbox(&mut idle, "Serve peers while disconnected")
+                .changed()
+            {
                 self.profile.relay_when_idle = idle;
                 if idle {
                     self.host();
@@ -630,9 +682,8 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Node RPC").size(12.0).color(MUTED));
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.node_draft).desired_width(260.0),
-                );
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut self.node_draft).desired_width(260.0));
                 if response.lost_focus() && self.node_draft != self.profile.node_url {
                     self.profile.node_url = self.node_draft.clone();
                     let _ = self.profile.save();
@@ -646,7 +697,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Relay port").size(12.0).color(MUTED));
                 let mut port = self.profile.relay_port as u32;
-                if ui.add(egui::DragValue::new(&mut port).clamp_range(1024..=65535)).changed() {
+                if ui
+                    .add(egui::DragValue::new(&mut port).clamp_range(1024..=65535))
+                    .changed()
+                {
                     self.profile.relay_port = port as u16;
                     let _ = self.profile.save();
                 }
@@ -676,7 +730,10 @@ impl App {
             ui.add_space(6.0);
             let mut block_ipv6 = self.profile.block_ipv6;
             if ui
-                .checkbox(&mut block_ipv6, "Refuse IPv6 destinations (leak protection)")
+                .checkbox(
+                    &mut block_ipv6,
+                    "Refuse IPv6 destinations (leak protection)",
+                )
                 .changed()
             {
                 self.profile.block_ipv6 = block_ipv6;
@@ -722,7 +779,10 @@ impl App {
                     .color(MUTED),
             );
             if ui
-                .button(RichText::new("Run onboarding again").color(Color32::from_rgb(0xFF, 0x6B, 0x6B)))
+                .button(
+                    RichText::new("Run onboarding again")
+                        .color(Color32::from_rgb(0xFF, 0x6B, 0x6B)),
+                )
                 .clicked()
             {
                 self.profile.onboarded = false;
@@ -771,7 +831,10 @@ fn choice(ui: &mut egui::Ui, title: &str, body: &str, accent: bool) -> egui::Res
         BASE850
     };
     let stroke = if accent {
-        egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x4F, 0x86, 0xF7, 90))
+        egui::Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(0x4F, 0x86, 0xF7, 90),
+        )
     } else {
         egui::Stroke::new(1.0_f32, LINE)
     };
@@ -845,9 +908,5 @@ fn main() -> eframe::Result<()> {
             .with_title("Nocturne"),
         ..Default::default()
     };
-    eframe::run_native(
-        "Nocturne",
-        options,
-        Box::new(|cc| Box::new(App::new(cc))),
-    )
+    eframe::run_native("Nocturne", options, Box::new(|cc| Box::new(App::new(cc))))
 }

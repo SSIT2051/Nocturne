@@ -127,8 +127,9 @@ nocturne socks \
    connection and refuses private, loopback and link-local destinations.
 4. On teardown the relay signs the byte counters, the client countersigns, and
    both sides hold the same receipt.
-5. The client submits the receipt as a claim. The chain checks both signatures,
-   the relay's stake and the per-epoch cap, then pays from the relay reward pool.
+5. Tier 1: the relay claims the receipt and is paid from the reward pool.
+   Tier 2: the client signs cumulative vouchers against an escrow channel and
+   the relay settles them on chain (85% relay, 10% burned, 5% pool).
 
 Full detail: [`docs/protocol.md`](docs/protocol.md).
 
@@ -139,22 +140,29 @@ repository contains no sale mechanism.
 
 | Parameter | Value |
 | --- | --- |
-| Supply cap | 21,000,000 NOCT |
+| Supply cap | 100,000,000 NOCT circulating |
 | Decimals | 8 |
-| Initial block reward | 50 NOCT |
-| Halving | every 210,000 blocks |
-| Relay share of each block | 20% |
+| Epoch | 720 blocks (~24h at 120s) |
+| Block reward | none; one epoch emission |
+| Epoch emission | `min(cap, 25 + 1.25 * burned_last_epoch)` NOCT |
+| Emission cap | 500 NOCT, halving every 365 epochs |
+| Community relay stake | 2,500 NOCT |
+| Premium relay stake | 5,000 NOCT |
 | Validator stake | 10,000 NOCT |
-| Relay stake | 1,000 NOCT |
-| Claim cap | 1,000 NOCT per relay per epoch |
-| Epoch | 7,200 blocks (~24h at 12s) |
-| Unbonding | 100 blocks (~20 min) |
-| Transaction fees | paid to the block proposer |
+| Claim / settlement cap | 1,000 NOCT per relay per epoch |
+| Tier-2 split | 85% relay, 10% burned, 5% reward pool |
+| Unbonding | 100 blocks |
+| Base fee | burned; rises when the last block is >50% full |
+| Priority fee | paid to the block proposer |
 
-Emission follows a halving schedule that asymptotically approaches the cap. The
-reward pool is funded only by block rewards, so a relay can never be paid more
-than the network actually minted that epoch. Slashed stake is burned, which is
-the only way supply leaves circulation.
+Emission is a burn-and-mint thermostat: verified Tier-2 burn unlocks the next
+epoch's emission, which is paid to the relays that carried verified paid bytes.
+There is no per-block reward. The hard cap applies to circulating supply
+(`total_minted - total_burned`), and `/v1/status` exposes both counters.
+
+Free community traffic still works without a token. Premium SG/EU exits are
+paid through escrow channels; a relay that equivocates is slashed. See
+[`docs/depin-upgrade.md`](docs/depin-upgrade.md) for the full protocol upgrade.
 
 Full detail: [`docs/tokenomics.md`](docs/tokenomics.md).
 
@@ -272,6 +280,19 @@ nothing is tied to a distribution's file layout. On hosts without FUSE run
 `./Nocturne_*.AppImage --appimage-extract-and-run`. The
 `linux-x86_64.tar.gz` is the same tree unpacked, so it runs from any directory
 with no FUSE at all: `tar xzf Nocturne_*_linux-x86_64.tar.gz && ./AppRun`.
+
+## Escrow channels and regions
+
+`nocturne devnet --escrow` opens a paid channel from the devnet client to the
+devnet relay and requires a voucher for every session. The relay settles the
+latest voucher on chain; the devnet log prints the channel id and the
+settlement amount. `--rpc-token` (or `NOCTURNE_RPC_TOKEN`) gates every mutating
+RPC call behind a bearer token when the node is exposed beyond loopback.
+
+Relays advertise `global`, `SG` or `EU`. A client that asks for a premium region
+can only open a channel to a relay advertising that region. Validators can
+submit `RecordProbe` transactions; a relay above the 250 ms latency threshold
+earns no epoch emission.
 
 ## Boosting and the market
 

@@ -227,6 +227,14 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.send_key.zeroize();
+        self.recv_key.zeroize();
+    }
+}
+
 /// In-progress client handshake.
 pub struct ClientHandshake {
     config: ClientConfig,
@@ -239,6 +247,13 @@ impl std::fmt::Debug for ClientHandshake {
         f.debug_struct("ClientHandshake")
             .field("relay_identity", &hex::encode(self.config.relay_identity))
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ClientHandshake {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.ephemeral_secret.zeroize();
     }
 }
 

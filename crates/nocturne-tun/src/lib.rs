@@ -93,6 +93,7 @@ struct Flow {
 }
 
 /// Run the stack until the descriptor reports an unrecoverable error.
+#[allow(clippy::needless_range_loop)]
 pub fn run<D: DeviceIo>(
     device: D,
     socks: SocketAddr,
@@ -367,7 +368,7 @@ fn syn_destination(packet: &[u8]) -> Option<(Ipv4Addr, u16)> {
 mod tests {
     use super::*;
     use crate::device::ScriptedDevice;
-    use smoltcp::wire::{Ipv4Address, Ipv4Repr, TcpControl, TcpRepr, TcpSeqNumber, Ipv4Packet};
+    use smoltcp::wire::{Ipv4Address, Ipv4Packet, Ipv4Repr, TcpControl, TcpRepr, TcpSeqNumber};
 
     fn syn_packet(source: (u8, u8, u8, u8), source_port: u16, destination_port: u16) -> Vec<u8> {
         let src = Ipv4Address::new(source.0, source.1, source.2, source.3);
@@ -446,9 +447,9 @@ mod tests {
         let mut iface = Interface::new(config, &mut tun, Instant::now());
         iface.update_ip_addrs(|addrs| {
             let _ = addrs.push(IpCidr::new(
-            IpAddress::Ipv4(smoltcp::wire::Ipv4Address::new(10, 10, 0, 2)),
-            LOCAL_PREFIX,
-        ));
+                IpAddress::Ipv4(smoltcp::wire::Ipv4Address::new(10, 10, 0, 2)),
+                LOCAL_PREFIX,
+            ));
         });
         iface.set_any_ip(true);
         iface

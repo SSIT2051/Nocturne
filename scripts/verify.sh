@@ -61,6 +61,12 @@ if [ -z "${SKIP_TESTS:-}" ]; then
 fi
 
 section "Devnet"
+# The desktop shell and the CLI must not share target/debug/nocturne.
+rm -f "$BIN"
+cargo build -p nocturne-node --quiet --bin nocturne || {
+  bad "cargo build -p nocturne-node --bin nocturne"
+  exit 1
+}
 "$BIN" devnet --rpc "127.0.0.1:$RPC_PORT" --relay "127.0.0.1:$RELAY_PORT" \
   --socks "127.0.0.1:$SOCKS_PORT" --http "127.0.0.1:$HTTP_PORT" \
   --data-dir "$DATA_DIR/chain" >"$LOG" 2>&1 &
@@ -156,6 +162,49 @@ sleep 4
 EARNED="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['earned']")"
 [ "${EARNED:-0}" -gt 0 ] && ok "relay receipts settle on chain ($EARNED base units)" ||
   bad "relay receipts settle on chain" "earned=$EARNED"
+
+section "Tier-2 escrow"
+kill "$DEVNET_PID" 2>/dev/null
+wait "$DEVNET_PID" 2>/dev/null
+sleep 2
+E_RPC=18546
+E_RELAY=19001
+E_SOCKS=11081
+E_HTTP=18081
+ESCROW_DIR="$DATA_DIR/escrow"
+mkdir -p "$ESCROW_DIR"
+"$BIN" devnet --escrow --rpc "127.0.0.1:$E_RPC" --relay "127.0.0.1:$E_RELAY" \
+  --socks "127.0.0.1:$E_SOCKS" --http "127.0.0.1:$E_HTTP" \
+  --block-time 1 --data-dir "$ESCROW_DIR" >"$ESCROW_DIR/devnet.log" 2>&1 &
+DEVNET_PID=$!
+UP=""
+for _ in $(seq 1 60); do
+  if curl -sf -m 1 "http://127.0.0.1:$E_RPC/v1/status" >/dev/null 2>&1; then UP=1; break; fi
+  sleep 0.5
+done
+if [ -z "$UP" ]; then
+  bad "escrow devnet starts" "$(tail -3 "$ESCROW_DIR/devnet.log")"
+else
+  ok "escrow devnet starts"
+  for _ in $(seq 1 40); do
+    CH="$(curl -s "http://127.0.0.1:$E_RPC/v1/status" | json "d['channels']")"
+    [ "${CH:-0}" -ge 1 ] && break
+    sleep 0.5
+  done
+  sleep 1
+  CODE="$(curl -s -m 25 --socks5-hostname "127.0.0.1:$E_SOCKS" https://example.com -o /dev/null -w '%{http_code}')"
+  [ "$CODE" = "200" ] && ok "escrow tunnel fetch" || bad "escrow tunnel fetch" "http=$CODE"
+  sleep 4
+  ESCROW="$(curl -s "http://127.0.0.1:$E_RPC/v1/status")"
+  BURN="$(printf '%s' "$ESCROW" | json "d['epoch_burn']")"
+  EARNED="$(curl -s "http://127.0.0.1:$E_RPC/v1/relays" | json "d[0]['earned']")"
+  [ "${BURN:-0}" -gt 0 ] &&
+    ok "voucher settlement burns 10% ($BURN base units)" ||
+    bad "voucher settlement burns 10%" "epoch_burn=$BURN"
+  [ "${EARNED:-0}" -gt 0 ] &&
+    ok "relay earns 85% of the settled voucher ($EARNED base units)" ||
+    bad "relay earns 85% of the settled voucher" "earned=$EARNED"
+fi
 
 section "Interface"
 if [ -d "$ROOT/web/node_modules" ]; then

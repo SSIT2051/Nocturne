@@ -16,7 +16,6 @@ smoltcp = { version = "0.11", default-features = false, features = [
     "socket-udp",
 ] }
 tracing.workspace = true
-thiserror.workspace = true
 libc = "0.2"
 
 [dev-dependencies]

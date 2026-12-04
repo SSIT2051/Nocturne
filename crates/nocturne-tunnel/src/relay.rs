@@ -1,13 +1,15 @@
 //! Exit relay session handling.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
-use nocturne_crypto::{Identity, StaticKey};
-use nocturne_wire::SecureStream;
+use nocturne_crypto::{expected_amount, Identity, PaymentVoucher, StaticKey, VoucherAck};
+use nocturne_wire::{ReplayCache, SecureStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::error::TunnelError;
@@ -15,6 +17,11 @@ use crate::frame::{channel, recv_frame, send_frame, TunnelFrame};
 use crate::net::resolve_target;
 use crate::socks5::Target;
 use nocturne_crypto::receipt::{Receipt, RECEIPT_VERSION};
+
+/// Default ports a public relay may dial. Override per operator.
+pub const DEFAULT_ALLOWED_PORTS: &[u16] = &[53, 80, 443, 853];
+/// Unpaid bytes after which an escrow relay stops carrying traffic.
+pub const DEFAULT_MAX_UNPAID_BYTES: u64 = 6 * 1_048_576;
 
 /// Relay behaviour and pricing.
 #[derive(Debug, Clone)]
@@ -29,8 +36,16 @@ pub struct RelayConfig {
     pub epoch: u64,
     /// Allow dialling private addresses. Off by default to prevent SSRF.
     pub allow_private_targets: bool,
+    /// Ports the relay may dial. `None` allows any port.
+    pub allowed_ports: Option<Vec<u16>>,
     /// Optional cap on bytes per session. `0` means unlimited.
     pub max_session_bytes: u64,
+    /// Require a client-signed voucher (paid / Tier-2 mode).
+    pub require_voucher: bool,
+    /// Close the session when the client is this many bytes behind on vouchers.
+    pub max_unpaid_bytes: u64,
+    /// Shared handshake replay cache.
+    pub replay: Arc<Mutex<ReplayCache>>,
     /// Timeout for the destination dial.
     pub connect_timeout: Duration,
     /// Timeout for the receipt countersignature.
@@ -46,7 +61,11 @@ impl RelayConfig {
             price_per_mb,
             epoch: 0,
             allow_private_targets: false,
+            allowed_ports: Some(DEFAULT_ALLOWED_PORTS.to_vec()),
             max_session_bytes: 0,
+            require_voucher: false,
+            max_unpaid_bytes: DEFAULT_MAX_UNPAID_BYTES,
+            replay: Arc::new(Mutex::new(ReplayCache::new(600))),
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
         }
@@ -60,14 +79,32 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// What a finished session produced. A free session returns a receipt; a paid
+/// session also returns the latest cumulative voucher the client signed.
+#[derive(Debug, Clone)]
+pub struct Settlement {
+    /// Bandwidth receipt, when the client stayed long enough to exchange one.
+    pub receipt: Option<Receipt>,
+    /// Latest voucher, when the session ran in escrow mode.
+    pub voucher: Option<PaymentVoucher>,
+}
+
+impl Settlement {
+    /// Total metered bytes, preferring the voucher when both are present.
+    pub fn total_bytes(&self) -> u64 {
+        self.voucher
+            .as_ref()
+            .map(|v| v.total_bytes())
+            .or_else(|| self.receipt.as_ref().map(|r| r.total_bytes()))
+            .unwrap_or(0)
+    }
+}
+
 /// Serve one already-authenticated tunnel session.
-///
-/// Returns the receipt for the session, or `None` when the client disappeared
-/// before the receipt could be exchanged.
 pub async fn serve_session<S>(
     secure: SecureStream<S>,
     cfg: &RelayConfig,
-) -> Result<Option<Receipt>, TunnelError>
+) -> Result<Settlement, TunnelError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -87,10 +124,30 @@ where
             .await;
             return Err(TunnelError::Protocol("expected a connect request"));
         }
-        Ok(Ok(None)) => return Ok(None),
+        Ok(Ok(None)) => {
+            return Ok(Settlement {
+                receipt: None,
+                voucher: None,
+            })
+        }
         Ok(Err(e)) => return Err(e),
         Err(_) => return Err(TunnelError::Timeout),
     };
+
+    if let Some(ports) = &cfg.allowed_ports {
+        if !ports.contains(&target.port) {
+            let message = format!("port {} is not in the relay allowlist", target.port);
+            let _ = send_frame(
+                &mut sink,
+                &TunnelFrame::Error {
+                    code: crate::socks5::ADDRESS_UNSUPPORTED,
+                    message: message.clone(),
+                },
+            )
+            .await;
+            return Err(TunnelError::Forbidden(message));
+        }
+    }
 
     let addr = match resolve_target(&target, cfg.allow_private_targets).await {
         Ok(addr) => addr,
@@ -141,6 +198,8 @@ where
     let mut client_open = true;
     let mut target_open = true;
     let mut client_gone = false;
+    let mut latest_voucher: Option<PaymentVoucher> = None;
+    let mut last_voucher_bytes: u64 = 0;
 
     while client_open || target_open {
         tokio::select! {
@@ -164,6 +223,22 @@ where
                         client_open = false;
                         target_write.shutdown().await?;
                     }
+                    Some(TunnelFrame::Voucher(voucher)) => {
+                        let voucher = *voucher;
+                        verify_voucher(&voucher, cfg, bytes_from_client, bytes_to_client, latest_voucher.as_ref())?;
+                        let mut ack = VoucherAck {
+                            channel_id: voucher.channel_id,
+                            seq: voucher.seq,
+                            voucher_id: voucher.id(),
+                            relay: cfg.identity.address(),
+                            relay_pubkey: cfg.identity.public_key(),
+                            relay_sig: [0u8; 64],
+                        };
+                        ack.sign_relay(&cfg.identity);
+                        last_voucher_bytes = voucher.total_bytes();
+                        latest_voucher = Some(voucher);
+                        send_frame(&mut sink, &TunnelFrame::VoucherAck(Box::new(ack))).await?;
+                    }
                     Some(_) => return Err(TunnelError::Protocol("unexpected frame in data phase")),
                     None => {
                         client_open = false;
@@ -171,6 +246,23 @@ where
                     }
                 }
             }
+        }
+
+        if cfg.require_voucher
+            && bytes_from_client
+                .saturating_add(bytes_to_client)
+                .saturating_sub(last_voucher_bytes)
+                > cfg.max_unpaid_bytes
+        {
+            let _ = send_frame(
+                &mut sink,
+                &TunnelFrame::Error {
+                    code: 1,
+                    message: "payment voucher is overdue".into(),
+                },
+            )
+            .await;
+            break;
         }
 
         if cfg.max_session_bytes != 0
@@ -181,8 +273,41 @@ where
     }
     let _ = target_write.shutdown().await;
 
+    // The client sends its final cumulative voucher just after Eof, and the
+    // Eof branch stops the data loop. Drain that last voucher before the
+    // receipt exchange so escrow channels can settle the full session.
+    if !client_gone && latest_voucher.is_none() {
+        for _ in 0..4 {
+            match timeout(Duration::from_millis(250), recv_frame(&mut source)).await {
+                Ok(Ok(Some(TunnelFrame::Voucher(voucher)))) => {
+                    let voucher = *voucher;
+                    verify_voucher(
+                        &voucher,
+                        cfg,
+                        bytes_from_client,
+                        bytes_to_client,
+                        latest_voucher.as_ref(),
+                    )?;
+                    latest_voucher = Some(voucher);
+                    break;
+                }
+                Ok(Ok(Some(TunnelFrame::Eof))) => continue,
+                _ => break,
+            }
+        }
+    }
+
     if client_gone {
-        return Ok(None);
+        return Ok(Settlement {
+            receipt: None,
+            voucher: latest_voucher,
+        });
+    }
+
+    if cfg.require_voucher && latest_voucher.is_none() {
+        return Err(TunnelError::Voucher(
+            "client did not present a payment voucher".into(),
+        ));
     }
 
     let mut receipt = Receipt {
@@ -217,7 +342,60 @@ where
             );
         }
     }
-    Ok(Some(receipt))
+    Ok(Settlement {
+        receipt: Some(receipt),
+        voucher: latest_voucher,
+    })
+}
+
+fn verify_voucher(
+    voucher: &PaymentVoucher,
+    cfg: &RelayConfig,
+    bytes_from_client: u64,
+    bytes_to_client: u64,
+    previous: Option<&PaymentVoucher>,
+) -> Result<(), TunnelError> {
+    voucher
+        .validate(cfg.price_per_mb)
+        .map_err(TunnelError::Voucher)?;
+    if voucher.relay != cfg.identity.address() {
+        return Err(TunnelError::Voucher(
+            "voucher names a different relay".into(),
+        ));
+    }
+    if voucher.epoch.abs_diff(cfg.epoch) > 1 {
+        return Err(TunnelError::Voucher(
+            "voucher epoch is outside the settlement window".into(),
+        ));
+    }
+    if let Some(previous) = previous {
+        if voucher.seq <= previous.seq {
+            return Err(TunnelError::Voucher(
+                "voucher sequence must increase".into(),
+            ));
+        }
+        if voucher.amount < previous.amount {
+            return Err(TunnelError::Voucher(
+                "voucher amount must not decrease".into(),
+            ));
+        }
+    }
+    let total = bytes_from_client.saturating_add(bytes_to_client);
+    let tolerance = (total / 50).max(64 * 1024);
+    if voucher.total_bytes().abs_diff(total) > tolerance {
+        return Err(TunnelError::Voucher(format!(
+            "voucher claims {} bytes but the relay carried {}",
+            voucher.total_bytes(),
+            total
+        )));
+    }
+    let expected = expected_amount(voucher.total_bytes(), cfg.price_per_mb);
+    if voucher.amount != expected {
+        return Err(TunnelError::Voucher(
+            "voucher amount does not match the relay price".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Counters a client app shows while it is serving as a relay.
@@ -252,28 +430,29 @@ impl RelayStats {
         }
     }
 
-    fn record(&self, receipt: &Receipt, price_per_mb: u64) {
-        let bytes = receipt.total_bytes();
+    fn record(&self, settlement: &Settlement, price_per_mb: u64) {
+        let bytes = settlement.total_bytes();
         self.sessions.fetch_add(1, Ordering::Relaxed);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
-        let earned = receipt.amount().max(bytes.saturating_mul(price_per_mb) / 1_048_576);
+        let earned = settlement
+            .voucher
+            .as_ref()
+            .map(|v| u64::try_from(v.amount).unwrap_or(u64::MAX))
+            .or_else(|| settlement.receipt.as_ref().map(|r| r.amount()))
+            .unwrap_or(0)
+            .max(bytes.saturating_mul(price_per_mb) / 1_048_576);
         self.earned.fetch_add(earned, Ordering::Relaxed);
     }
 }
 
 /// Serve other clients while this machine is not using the tunnel.
-///
-/// This is the same accept loop the standalone relay runs, minus the claim
-/// submission: receipts go to `receipts` so the caller can settle them, and
-/// counters go to `stats` so the interface can show what the machine earned.
-/// The listener is opened by the caller, so the address stays under its control.
 pub async fn serve_relay(
     listener: tokio::net::TcpListener,
-    cfg: std::sync::Arc<RelayConfig>,
-    stats: std::sync::Arc<RelayStats>,
-    receipts: tokio::sync::mpsc::Sender<Receipt>,
+    cfg: Arc<RelayConfig>,
+    stats: Arc<RelayStats>,
+    settlements: tokio::sync::mpsc::Sender<Settlement>,
 ) -> std::io::Result<()> {
-    let server_config = std::sync::Arc::new(nocturne_wire::ServerConfig {
+    let server_config = Arc::new(nocturne_wire::ServerConfig {
         identity: cfg.identity.clone(),
         static_key: cfg.static_key.clone(),
     });
@@ -282,26 +461,27 @@ pub async fn serve_relay(
         let (socket, peer) = listener.accept().await?;
         let cfg = cfg.clone();
         let stats = stats.clone();
-        let receipts = receipts.clone();
+        let settlements = settlements.clone();
         let server_config = server_config.clone();
 
         tokio::spawn(async move {
-            let mut replay = nocturne_wire::ReplayCache::new(600);
-            let secure = match SecureStream::accept(socket, &server_config, &mut replay).await {
-                Ok(secure) => secure,
-                Err(e) => {
-                    stats.failed.fetch_add(1, Ordering::Relaxed);
-                    tracing::debug!(%peer, error = %e, "relay handshake failed");
-                    return;
+            let secure = {
+                let mut replay = cfg.replay.lock().await;
+                match SecureStream::accept(socket, &server_config, &mut replay).await {
+                    Ok(secure) => secure,
+                    Err(e) => {
+                        stats.failed.fetch_add(1, Ordering::Relaxed);
+                        tracing::debug!(%peer, error = %e, "relay handshake failed");
+                        return;
+                    }
                 }
             };
 
             match serve_session(secure, &cfg).await {
-                Ok(Some(receipt)) => {
-                    stats.record(&receipt, cfg.price_per_mb);
-                    let _ = receipts.send(receipt).await;
+                Ok(settlement) => {
+                    stats.record(&settlement, cfg.price_per_mb);
+                    let _ = settlements.send(settlement).await;
                 }
-                Ok(None) => {}
                 Err(e) => {
                     stats.failed.fetch_add(1, Ordering::Relaxed);
                     tracing::debug!(%peer, error = %e, "relay session failed");

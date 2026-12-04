@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use nocturne_chain::{genesis, Chain, GenesisAccount, SignedTx, Tx, TxKind};
+use nocturne_chain::{channel_id, genesis, Chain, GenesisAccount, Region, SignedTx, Tx, TxKind};
 use nocturne_crypto::{Identity, StaticKey};
+use nocturne_tunnel::ChannelConfig;
 
 use crate::state::AppState;
 use crate::{relay_node, rpc, socks_node, validator};
@@ -28,6 +29,10 @@ pub struct DevnetOptions {
     pub data_dir: PathBuf,
     /// Relay price per mebibyte.
     pub price_per_mb: u64,
+    /// Require escrow-backed vouchers (Tier-2 mode).
+    pub escrow: bool,
+    /// Optional bearer token for mutating RPC calls.
+    pub rpc_token: Option<String>,
 }
 
 /// Passphrase every devnet identity is derived from. Never use this anywhere
@@ -49,7 +54,8 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     // Devnet keys come from fixed phrases so a restart keeps the same funded
     // accounts; that is what makes the web unlock flow demonstrable.
     let derive = |account: &str| {
-        nocturne_crypto::identity_from_phrase(DEVNET_PHRASE, account).expect("devnet phrase is valid")
+        nocturne_crypto::identity_from_phrase(DEVNET_PHRASE, account)
+            .expect("devnet phrase is valid")
     };
     let v1 = derive("validator-1");
     let v2 = derive("validator-2");
@@ -87,7 +93,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     ];
     let (state, genesis_block) = genesis(&accounts, now());
     let chain = Chain::from_genesis(state, genesis_block);
-    let node = AppState::from_chain(&opts.data_dir, chain, vec![])?;
+    let node = AppState::from_chain(&opts.data_dir, chain, vec![], opts.rpc_token.clone())?;
     node.persist().await?;
 
     tokio::spawn(rpc::serve(node.clone(), opts.rpc));
@@ -115,12 +121,30 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     register_relay(&rpc_url, &relay_identity, &relay_static, &opts).await?;
     wait_for_nonce(&rpc_url, &relay_identity, 1).await?;
 
+    let channel = if opts.escrow {
+        Some(
+            open_channel(
+                &rpc_url,
+                &client_identity,
+                &relay_identity,
+                opts.price_per_mb,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    if let Some(channel) = &channel {
+        println!("  Escrow channel   {}", hex::encode(channel.channel_id));
+    }
+
     tokio::spawn(relay_node::run(
         opts.relay,
         relay_identity.clone(),
         relay_static.clone(),
         opts.price_per_mb,
         rpc_url.clone(),
+        opts.escrow,
     ));
     tokio::spawn(socks_node::run_with_http(
         opts.socks,
@@ -130,6 +154,8 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         relay_static.public_key(),
         client_identity.clone(),
         StaticKey::generate(),
+        Some(opts.price_per_mb),
+        channel,
     ));
 
     println!();
@@ -159,6 +185,52 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
     tokio::signal::ctrl_c().await?;
     tracing::info!("devnet shutting down");
     Ok(())
+}
+
+/// Open a paid channel from the devnet client to the devnet relay.
+async fn open_channel(
+    rpc_url: &str,
+    client: &Identity,
+    relay: &Identity,
+    price_per_mb: u64,
+) -> Result<ChannelConfig> {
+    let status: serde_json::Value = reqwest::get(format!("{rpc_url}/v1/status"))
+        .await?
+        .json()
+        .await?;
+    let height = status.get("height").and_then(|h| h.as_u64()).unwrap_or(0);
+    let base_fee = status.get("base_fee").and_then(|f| f.as_u64()).unwrap_or(0);
+    let epoch = nocturne_chain::epoch_of(height + 1);
+    let deposit = 100 * nocturne_chain::UNITS_PER_TOKEN;
+    let nonce = validator::remote_nonce(rpc_url, &client.address().to_string())
+        .await
+        .unwrap_or(0);
+    let id = channel_id(
+        client.address(),
+        relay.address(),
+        nonce,
+        Region::Global,
+        deposit,
+    );
+    let tx = Tx::new(
+        nonce,
+        base_fee.max(1),
+        TxKind::OpenChannel {
+            relay: relay.address(),
+            region: Region::Global,
+            deposit,
+            duration_epochs: 1,
+        },
+    );
+    let signed = SignedTx::sign(tx, client);
+    validator::submit_remote_tx(rpc_url, &signed).await?;
+    wait_for_nonce(rpc_url, client, nonce + 1).await?;
+    Ok(ChannelConfig {
+        channel_id: id,
+        price_per_mb,
+        epoch,
+        voucher_interval_bytes: 5 * 1_048_576,
+    })
 }
 
 async fn wait_for_rpc(rpc_url: &str) -> Result<()> {
@@ -199,6 +271,7 @@ async fn register_relay(
             capacity_mbps: 1_000,
             identity_key: relay.public_key(),
             static_key: static_key.public_key(),
+            region: nocturne_chain::Region::Global,
         },
     );
     let signed = SignedTx::sign(tx, relay);

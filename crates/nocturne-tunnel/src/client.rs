@@ -18,7 +18,7 @@ use nocturne_crypto::receipt::Receipt;
 /// Client configuration.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// Client identity, used to sign receipts.
+    /// Client identity, used to sign receipts and vouchers.
     pub identity: Identity,
     /// Client X25519 static key.
     pub static_key: StaticKey,
@@ -32,6 +32,25 @@ pub struct ClientConfig {
     pub handshake_timeout: Duration,
     /// Timeout for the receipt exchange.
     pub receipt_timeout: Duration,
+    /// Price the client pinned from the relay registry. When set, a receipt
+    /// that bills at a different price is rejected.
+    pub relay_price_per_mb: Option<u64>,
+    /// Optional escrow channel. When present the client signs cumulative
+    /// vouchers from its own byte counters.
+    pub channel: Option<ChannelConfig>,
+}
+
+/// Escrow channel parameters for a paid (Tier-2) session.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelConfig {
+    /// On-chain channel identifier.
+    pub channel_id: [u8; 32],
+    /// Price per mebibyte pinned from the registry.
+    pub price_per_mb: u64,
+    /// Billing epoch at the time the session was opened.
+    pub epoch: u64,
+    /// Send a voucher every this many bytes.
+    pub voucher_interval_bytes: u64,
 }
 
 impl ClientConfig {

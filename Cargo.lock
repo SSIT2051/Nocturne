@@ -3523,7 +3523,6 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "smoltcp",
- "thiserror 1.0.69",
  "tracing",
 ]
 

@@ -1,12 +1,12 @@
 //! Transactions and their signatures.
 
 use nocturne_crypto::hash::{hash_domain, hash_parts};
-use nocturne_crypto::{identity, Address, Identity};
+use nocturne_crypto::{identity, Address, Identity, PaymentVoucher, VoucherAck};
 use nocturne_tunnel::Receipt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChainError;
-use crate::params::CHAIN_ID;
+use crate::params::{Region, CHAIN_ID};
 
 /// What a transaction does.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub enum TxKind {
         identity_key: [u8; 32],
         /// X25519 static public key used by the handshake.
         static_key: [u8; 32],
+        /// Community or premium region.
+        region: Region,
     },
     /// Claim relay earnings with a countersigned receipt.
     ClaimRelay { receipt: Receipt },
@@ -43,6 +45,37 @@ pub enum TxKind {
         price_per_mb: u64,
         size_mb: u64,
     },
+    /// Lock a deposit for a paid (Tier-2) tunnel to one relay.
+    OpenChannel {
+        relay: Address,
+        region: Region,
+        deposit: u64,
+        duration_epochs: u64,
+    },
+    /// Settle the latest cumulative voucher against a channel.
+    SettleChannel {
+        channel_id: [u8; 32],
+        voucher: PaymentVoucher,
+    },
+    /// Close a channel and refund whatever the relay did not settle.
+    CloseChannel { channel_id: [u8; 32] },
+    /// Prove relay equivocation with two conflicting acknowledgements.
+    SlashRelay { proof: FraudProof },
+    /// Validator-measured latency and region attestation for a relay.
+    RecordProbe {
+        relay: Address,
+        region: Region,
+        rtt_ms: u32,
+        epoch: u64,
+    },
+}
+
+/// Two relay acknowledgements for the same channel and sequence but different
+/// voucher ids. A relay can only produce this by equivocating.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FraudProof {
+    pub ack_a: VoucherAck,
+    pub ack_b: VoucherAck,
 }
 
 /// An unsigned transaction.
@@ -85,6 +118,7 @@ impl Tx {
                 size_mb,
                 ..
             } => price_per_mb.saturating_mul(*size_mb),
+            TxKind::OpenChannel { deposit, .. } => *deposit,
             _ => 0,
         }
     }

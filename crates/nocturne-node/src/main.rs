@@ -62,6 +62,12 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, default_value_t = 1_000)]
         price_per_mb: u64,
+        /// Require escrow-backed payment vouchers for every tunnel.
+        #[arg(long)]
+        escrow: bool,
+        /// Bearer token required for mutating RPC calls.
+        #[arg(long, env = "NOCTURNE_RPC_TOKEN")]
+        rpc_token: Option<String>,
     },
     /// Run a chain node (RPC plus validator loop).
     Node {
@@ -77,6 +83,9 @@ enum Command {
         peer: Vec<String>,
         #[arg(long, default_value_t = nocturne_chain::params::TARGET_BLOCK_TIME_SECS)]
         block_time: u64,
+        /// Bearer token required for mutating RPC calls.
+        #[arg(long, env = "NOCTURNE_RPC_TOKEN")]
+        rpc_token: Option<String>,
     },
     /// Run an exit relay.
     Relay {
@@ -92,6 +101,9 @@ enum Command {
         price_per_mb: u64,
         #[arg(long, default_value = "http://127.0.0.1:8545")]
         rpc: String,
+        /// Require escrow-backed payment vouchers (Tier-2 mode).
+        #[arg(long)]
+        escrow: bool,
     },
     /// Run the local SOCKS5 front end.
     Socks {
@@ -264,6 +276,8 @@ async fn main() -> Result<()> {
             block_time,
             data_dir,
             price_per_mb,
+            escrow,
+            rpc_token,
         } => {
             devnet::run(devnet::DevnetOptions {
                 rpc,
@@ -273,6 +287,8 @@ async fn main() -> Result<()> {
                 block_time,
                 data_dir,
                 price_per_mb,
+                escrow,
+                rpc_token: effective_token(rpc_token, rpc),
             })
             .await
         }
@@ -282,9 +298,11 @@ async fn main() -> Result<()> {
             rpc,
             peer,
             block_time,
+            rpc_token,
         } => {
             let identity = parse_key(&key)?;
-            let node = state::AppState::open(&data_dir, peer.clone())?;
+            let node =
+                state::AppState::open(&data_dir, peer.clone(), effective_token(rpc_token, rpc))?;
             tracing::info!(
                 address = %identity.address(),
                 height = node.chain.read().await.height(),
@@ -314,6 +332,7 @@ async fn main() -> Result<()> {
             static_key,
             price_per_mb,
             rpc,
+            escrow,
         } => {
             let identity = parse_key(&key)?;
             let static_key = match static_key {
@@ -325,7 +344,7 @@ async fn main() -> Result<()> {
                 ),
                 None => StaticKey::generate(),
             };
-            relay_node::run(listen, identity, static_key, price_per_mb, rpc).await
+            relay_node::run(listen, identity, static_key, price_per_mb, rpc, escrow).await
         }
         Command::Socks {
             listen,
@@ -355,11 +374,28 @@ async fn main() -> Result<()> {
                 relay_static,
                 identity,
                 StaticKey::generate(),
+                None,
+                None,
             )
             .await
         }
         Command::Wallet { command } => run_wallet(command).await,
     }
+}
+
+/// Require a bearer token when the RPC is exposed beyond loopback.
+fn effective_token(token: Option<String>, rpc: SocketAddr) -> Option<String> {
+    if token.is_some() {
+        return token;
+    }
+    if rpc.ip().is_loopback() {
+        return None;
+    }
+    let token = hex::encode(Identity::generate().to_seed());
+    eprintln!(
+        "warning: RPC is bound to {rpc}; mutating calls require Authorization: Bearer {token}"
+    );
+    Some(token)
 }
 
 async fn run_wallet(command: WalletCommand) -> Result<()> {
@@ -426,6 +462,7 @@ async fn run_wallet(command: WalletCommand) -> Result<()> {
                     capacity_mbps,
                     identity_key: identity.public_key(),
                     static_key: static_key.public_key(),
+                    region: nocturne_chain::Region::Global,
                 },
                 0,
                 nonce,

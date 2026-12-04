@@ -6,35 +6,119 @@ people's traffic, and to make it expensive to run one badly.
 Nothing here is an offer to sell tokens. There is no presale, no allocation to
 investors, and no treasury in this repository.
 
-## Emission is a thermostat
+## The three tiers
 
-There is no fixed schedule that ignores reality. Each block carries a supply
-schedule that reads how much traffic the network actually carried and moves
-between two bounds:
+Nocturne is free by default. Tokens are optional, and they buy a different
+service rather than access to the network.
 
-| Traffic last epoch | Emission |
+| Tier | Who pays | What is paid for | Settlement |
+| --- | --- | --- | --- |
+| Tier 1, community | nobody | best-effort community relays | signed receipt, paid from the reward pool |
+| Tier 2, premium | client | SG/EU exit capacity with an SLA | escrow channel and cumulative vouchers |
+| Boosts / bids | token holders | relay selection weight and bandwidth priority | escrow, refunded on expiry |
+
+A client that never touches the token still gets a working tunnel. A client that
+wants a specific region and a measurable SLA opens a channel and pays for what
+it actually used.
+
+## Supply
+
+| Parameter | Value |
 | --- | --- |
-| 0 | 50% of the schedule |
-| 1 TiB | 100% |
-| above | capped |
+| Hard cap | 100,000,000 NOCT |
+| Decimals | 8 |
+| Genesis | 15.5% of the cap in the devnet fixture, configurable per network |
+| Epoch | 720 blocks (~24h at 120s) |
+| Block reward | none; emission is minted once per epoch |
+| Epoch emission base | 500 NOCT, halving every 365 epochs |
+| Epoch emission floor | 25 NOCT |
+| Burn multiplier | 1.00 NOCT of verified burn unlocks 1.25 NOCT of emission |
+| Community relay stake | 2,500 NOCT |
+| Premium relay stake | 5,000 NOCT |
+| Validator stake | 10,000 NOCT |
+| Claim / settlement cap | 1,000 NOCT per relay per epoch |
+| Unbonding | 100 blocks |
+| Base fee | burned, rises when the last block is more than 50% full |
+| Priority fee | paid to the proposer |
 
-So an unused network mints slowly and a busy one pays for the capacity it
-consumed. The schedule *is* the incentive to show up: `emission_pct` and
-`epoch_bytes` are both readable from `/v1/status`, so nobody has to trust a
-dashboard.
+`MAX_SUPPLY` is a hard cap on circulating supply, not on gross minted tokens:
+`circulating = total_minted - total_burned`. The chain tracks both counters and
+`/v1/status` exposes `total_minted`, `total_burned`, `circulating_supply` and
+`mintable_headroom`, so the cap cannot be exceeded even if the emission
+thermostat runs at its maximum forever.
 
-Two more levers keep the supply honest:
+## Burn-and-mint equilibrium (BME)
 
-* **A base fee that burns.** Every transfer pays a base fee that scales with how
-  full the last block was. It is destroyed, not paid to the validator, so heavy
-  use removes NOCT from circulation instead of handing it to whoever proposed
-  the block.
+Emission is not a fixed schedule that ignores reality. At the first block of
+each epoch the chain mints
 
-* **A hard cap.** `MAX_SUPPLY` cannot be exceeded even if the thermostat runs at
-  its maximum forever.
+```
+E_t = min( cap(t), E_min + alpha * B_{t-1} )
+```
 
-Inflation therefore answers demand, fees subtract from supply, and neither can
-run away unobserved.
+where `B_{t-1}` is the verified burn of the previous epoch, `alpha` is 1.25,
+`E_min` is 25 NOCT and `cap(t)` halves every 365 epochs from 500 NOCT. The
+minted amount is distributed to relays that carried verified paid bytes in the
+previous epoch, weighted by bytes and by their uptime multiplier. If no relay
+qualifies, the emission goes to the reward pool instead of being lost.
+
+The result is a thermostat:
+
+* no paid demand still pays the 25 NOCT bootstrap floor, so a young network can
+  attract relays;
+* paid demand burns 10% of every Tier-2 settlement, and that burn unlocks more
+  emission next epoch;
+* a busy network mints more, but never more than the decaying cap;
+* a quiet network mints less, so supply does not inflate for no reason.
+
+`epoch_burn` and `epoch_emission` are readable from `/v1/status`, so nobody has
+to trust a dashboard.
+
+## Tier-2 escrow channels
+
+A premium tunnel is paid through a channel, not a per-session receipt:
+
+1. The client opens a channel with a deposit and a region. The channel id is
+   `hash(client, relay, nonce, region, deposit)`, so the client knows it before
+   the transaction lands.
+2. During the session the client signs cumulative payment vouchers. A voucher
+   commits to the channel, the relay, the sequence number, the epoch and the
+   cumulative bytes up and down. The amount is derived from the relay's
+   advertised price, not chosen by the relay.
+3. The relay acknowledges each voucher. Two acknowledgements for the same
+   channel and sequence with different voucher ids are an equivocation proof.
+4. The relay settles the latest voucher on chain. The settlement splits:
+
+| Share | Destination |
+| --- | --- |
+| 85% | relay |
+| 10% | burned |
+| 5% | reward pool |
+
+5. When the channel expires, the client closes it and gets back
+   `deposit - settled`.
+
+The client signs its own counters, so a relay cannot inflate a voucher. The
+client also rejects receipts whose price or amount does not match the vouchers
+it signed. If a relay equivocates, anyone can submit the two acknowledgements
+and slash 50% of its stake; half of the slash is burned and half goes to the
+whistleblower.
+
+Self-dealing is negative-sum: a relay that pays itself through a channel it
+controls loses 15% of every settlement. That is the invariant that makes the
+escrow channel safe to open with a stranger.
+
+## Regions and geo-attestation
+
+Relays advertise a region: `global`, `SG` or `EU`. Premium regions require
+5,000 NOCT stake. A client that asks for `SG` or `EU` can only open a channel to
+a relay that advertises the matching region.
+
+Validators submit `RecordProbe` transactions with a measured round-trip time.
+A relay that misses the 250 ms threshold for the epoch gets an uptime
+multiplier of zero and earns no epoch emission, even if it carried bytes. The
+full BGP/ASN and signed latency-proof system is described in
+[`depin-upgrade.md`](depin-upgrade.md); the on-chain hook is live today.
 
 ## Boosting: demand with skin in the game
 
@@ -49,113 +133,26 @@ network's payments entirely.
 
 ## The bandwidth market
 
-Prices are discovered, not announced. Users submit bids - a price ceiling per
-mebibyte and a size - and every block the chain clears them against the capacity
-relays advertise:
+Users bid a price ceiling per mebibyte for the coming epoch. Each block the
+chain clears the live bids against advertised capacity at a single uniform
+price: the lowest price that still fits. Spare capacity pushes the clearing
+price back to the floor; scarcity raises it. The clearing price, demand and
+supply are all on chain and exposed at `/v1/market`.
 
-- bids are sorted from highest to lowest and filled until capacity runs out;
-- every accepted bid pays the same price, the lowest one that still fits;
+Bids are escrowed. Replacing a bid refunds the old escrow instead of silently
+keeping it. An expired bid returns its escrow automatically.
 
-- nothing is bid, or plenty of capacity is spare, and the price falls back to
-  the floor of one base unit per mebibyte.
+## Slashing
 
-Demand above supply raises the price, extra capacity lowers it, and both are
-readable from `/v1/market`. That is what makes the valuation move on its own:
-it is a function of who wants bandwidth and who is selling it, not of a schedule
-somebody chose in advance.
+* **Double signing** a block burns the validator's stake.
+* **Relay equivocation** (two conflicting voucher acknowledgements) burns half
+  of the relay's stake and pays the other half to the whistleblower. The relay
+  is removed from the registry and its channels are closed.
+* **A relay below its region stake** cannot claim receipts or settle channels.
+  This closes the "register, unstake, keep earning" hole.
 
-The clearing price is also the honest answer to "what is NOCT worth?". It is the
-marginal price of the thing the token buys.
+## What is not here
 
-## Supply
-
-| Parameter | Value |
-| --- | --- |
-| Cap | 21,000,000 NOCT |
-| Decimals | 8 (1 NOCT = 100,000,000 units) |
-| Initial block reward | 50 NOCT |
-| Halving interval | 210,000 blocks |
-| Relay share per block | 20% |
-| Proposer share per block | 80% + fees |
-
-Emission halves every 210,000 blocks. At the intended 12 second block time that
-is roughly 29 days per halving and about 21 halvings before the reward reaches
-one unit. The schedule sums to just under the cap; the final blocks mint the
-remainder so supply converges on exactly 21,000,000.
-
-The genesis block seeds the initial accounts so a new network can start without
-a faucet. Those balances are visible in the genesis state.
-
-## Where the money comes from
-
-A relay is paid from the **reward pool**. Twenty percent of every block reward
-flows into that pool; claims draw it down.
-
-```
-block reward 50 NOCT
-  ├── 40 NOCT  proposer
-  └── 10 NOCT  reward pool ──► relays, per countersigned receipt
-
-```
-
-This has three consequences worth being explicit about:
-
-1. A relay cannot be paid more than the network minted that epoch. Inflation is
-   the ceiling on total relay income.
-2. A client pays nothing on chain. The cost of using the network is the relay's
-   price, settled from the pool, so a client needs no balance to browse.
-3. Fees are separate: they go to the proposer and do not enter the pool.
-
-## Pricing
-
-Relays advertise `price_per_mb` in the smallest unit per mebibyte, bounded by
-the chain to `1 ..= 10,000,000`.
-
-`amount = ceil(bytes / 1 MiB) * price_per_mb`
-
-At the default 1,000 units per MiB, one NOCT buys about 100 MiB.
-
-## Claim limits
-
-| Limit | Value | Why |
-| --- | --- | --- |
-| Per relay per epoch | 1,000 NOCT | bounds a compromised relay |
-| Receipt reuse | rejected | each id pays once |
-| Epoch match | required | a receipt is only valid in its epoch |
-| Signature check | both sides | neither party can forge |
-
-An epoch is 7,200 blocks, about a day at 12 seconds. The cap means a relay that
-somehow forged receipts could still only take 1,000 NOCT per day, which is
-smaller than the damage a full drain would do.
-
-## Staking
-
-| Role | Minimum | Unbonding |
-| --- | --- | --- |
-| Validator | 10,000 NOCT | 100 blocks (~20 min) |
-| Relay | 1,000 NOCT | 100 blocks (~20 min) |
-
-Stake does two jobs: it weights proposer selection, and it is the collateral
-behind good behaviour. A validator that signs two blocks at the same height has
-its entire stake slashed to zero and burned. That is the only mechanism that
-removes NOCT from circulation.
-
-Unbonding exists so that stake cannot be withdrawn between the moment a fault is
-committed and the moment it is proven.
-
-## Governance
-
-There is none yet. Parameters are constants in `crates/nocturne-chain/src/params.rs`
-and changing them requires shipping a release. On-chain parameter voting is a
-future milestone; pretending otherwise would be dishonest.
-
-## What NOCT is not
-
-- Not a claim on revenue or equity.
-- Not redeemable by the authors.
-
-- Not a stablecoin: the only thing backing it is the demand for relayed
-  bandwidth and the cost of producing it.
-
-- Not useful if nobody runs relays. The token is a coordination tool, and it
-  fails if the network fails.
+There is no presale, no investor allocation, no treasury, no staking derivative
+and no governance token. The only way to obtain NOCT is to earn it by carrying
+traffic or to receive it from someone who did.

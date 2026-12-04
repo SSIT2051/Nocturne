@@ -1,8 +1,8 @@
 //! Ledger and consensus behaviour, exercised through the public API.
 
-use nocturne_chain::params::UNBONDING_BLOCKS;
+use nocturne_chain::params::{EPOCH_BLOCKS, UNBONDING_BLOCKS};
 use nocturne_chain::*;
-use nocturne_crypto::Identity;
+use nocturne_crypto::{expected_amount, Identity, PaymentVoucher, VoucherAck, VOUCHER_VERSION};
 use nocturne_tunnel::receipt::RECEIPT_VERSION;
 use nocturne_tunnel::Receipt;
 
@@ -168,6 +168,7 @@ fn relay_registration_requires_stake_and_a_sane_price() {
                 capacity_mbps: 500,
                 identity_key: f.relay.public_key(),
                 static_key: [5u8; 32],
+                region: Region::Global,
             },
         ),
         &f.relay,
@@ -186,6 +187,7 @@ fn relay_registration_requires_stake_and_a_sane_price() {
                 capacity_mbps: 500,
                 identity_key: f.relay.public_key(),
                 static_key: [5u8; 32],
+                region: Region::Global,
             },
         ),
         &f.relay,
@@ -215,6 +217,7 @@ fn relay_registration_requires_stake_and_a_sane_price() {
                 capacity_mbps: 1,
                 identity_key: poor.public_key(),
                 static_key: [6u8; 32],
+                region: Region::Global,
             },
         ),
         &poor,
@@ -257,6 +260,7 @@ fn register_relay(f: &mut Fixture) {
                 capacity_mbps: 500,
                 identity_key: f.relay.public_key(),
                 static_key: [5u8; 32],
+                region: Region::Global,
             },
         ),
         &f.relay,
@@ -514,7 +518,14 @@ fn an_epoch_of_traffic_raises_emission() {
     assert!(busy > idle, "demand should raise the reward, not lower it");
 }
 
-fn register(chain: &mut Chain, validators: &[Identity], relay: &Identity, price: u64, mbps: u32, nonce: u64) {
+fn register(
+    chain: &mut Chain,
+    validators: &[Identity],
+    relay: &Identity,
+    price: u64,
+    mbps: u32,
+    nonce: u64,
+) {
     let register = SignedTx::sign(
         Tx::new(
             nonce,
@@ -525,6 +536,7 @@ fn register(chain: &mut Chain, validators: &[Identity], relay: &Identity, price:
                 capacity_mbps: mbps,
                 identity_key: relay.public_key(),
                 static_key: [7u8; 32],
+                region: Region::Global,
             },
         ),
         relay,
@@ -601,10 +613,7 @@ fn a_boost_takes_a_cut_of_the_relays_receipts() {
     let relay_before = f.chain.state.balance(&f.relay.address());
     let receipt = receipt_for(&f, epoch_of(f.chain.height()), 1_000, 1_048_576);
     let amount = receipt.amount();
-    let claim = SignedTx::sign(
-        Tx::new(1, 0, TxKind::ClaimRelay { receipt }),
-        &f.relay,
-    );
+    let claim = SignedTx::sign(Tx::new(1, 0, TxKind::ClaimRelay { receipt }), &f.relay);
     produce(&mut f.chain, &f.validators, vec![claim]);
 
     // A 2x weight creates `amount` of extra revenue; boosters take 40% of that.
@@ -695,7 +704,11 @@ fn bids_discover_a_bandwidth_price() {
 
     // More capacity than demand drags the price back to the floor.
     let mut roomy = probe.clone();
-    roomy.relays.get_mut(&f.relay.address()).unwrap().capacity_mbps = 10_000_000;
+    roomy
+        .relays
+        .get_mut(&f.relay.address())
+        .unwrap()
+        .capacity_mbps = 10_000_000;
     roomy.bids.clear();
     roomy.recompute_market();
     assert_eq!(
@@ -703,4 +716,439 @@ fn bids_discover_a_bandwidth_price() {
         nocturne_chain::params::MARKET_FLOOR_PRICE
     );
     assert!(roomy.market.supply_mb > 1_000_000);
+}
+
+// ---- Escrow channels, regions, slashing, and the new economic invariants ----
+
+fn open_channel(
+    f: &mut Fixture,
+    relay: &Identity,
+    region: Region,
+    deposit: u64,
+    nonce: u64,
+) -> [u8; 32] {
+    let expiry = epoch_of(f.chain.height() + 1) + 1;
+    let _ = expiry;
+    let id = channel_id(f.user.address(), relay.address(), nonce, region, deposit);
+    let tx = SignedTx::sign(
+        Tx::new(
+            nonce,
+            0,
+            TxKind::OpenChannel {
+                relay: relay.address(),
+                region,
+                deposit,
+                duration_epochs: 1,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![tx]);
+    id
+}
+
+fn voucher_for(
+    client: &Identity,
+    relay: &Identity,
+    channel_id: [u8; 32],
+    seq: u64,
+    bytes: u64,
+    price: u64,
+    epoch: u64,
+) -> PaymentVoucher {
+    let mut voucher = PaymentVoucher {
+        version: VOUCHER_VERSION,
+        channel_id,
+        session_id: [9u8; 16],
+        epoch,
+        seq,
+        bytes_up: bytes / 2,
+        bytes_down: bytes - bytes / 2,
+        amount: expected_amount(bytes, price),
+        client: client.address(),
+        relay: relay.address(),
+        client_pubkey: client.public_key(),
+        client_sig: [0u8; 64],
+    };
+    voucher.sign_client(client);
+    voucher
+}
+
+#[test]
+fn transfer_to_unseen_address_succeeds() {
+    let mut f = fixture();
+    let fresh = Identity::generate();
+    let tx = SignedTx::sign(transfer(fresh.address(), 250 * UNIT, 0, 0), &f.user);
+    produce(&mut f.chain, &f.validators, vec![tx]);
+    assert_eq!(f.chain.state.balance(&fresh.address()), 250 * UNIT);
+    assert!(f.chain.state.account(&fresh.address()).is_some());
+}
+
+#[test]
+fn base_fee_is_enforced_and_burned() {
+    let mut f = fixture();
+    f.chain.state.base_fee = 100;
+    let cheap = SignedTx::sign(transfer(f.validators[0].address(), UNIT, 0, 0), &f.user);
+    assert_eq!(
+        f.chain.validate_tx(&cheap).unwrap_err(),
+        ChainError::FeeTooLow {
+            required: 100,
+            actual: 0
+        }
+    );
+
+    let paid = SignedTx::sign(transfer(f.validators[0].address(), UNIT, 0, 100), &f.user);
+    let burned_before = f.chain.state.burned;
+    produce(&mut f.chain, &f.validators, vec![paid]);
+    assert_eq!(f.chain.state.burned, burned_before + 100);
+    assert_eq!(f.chain.state.fee_pool, 0);
+}
+
+#[test]
+fn rebidding_refunds_the_old_escrow() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let before = f.chain.state.balance(&f.user.address());
+
+    let first = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::Bid {
+                relay: f.relay.address(),
+                price_per_mb: 10,
+                size_mb: 100,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![first]);
+    assert_eq!(f.chain.state.balance(&f.user.address()), before - 1_000);
+
+    let second = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::Bid {
+                relay: f.relay.address(),
+                price_per_mb: 20,
+                size_mb: 100,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![second]);
+    // The first 1_000 escrow is refunded; only the new 2_000 stays locked.
+    assert_eq!(f.chain.state.balance(&f.user.address()), before - 2_000);
+}
+
+#[test]
+fn invalid_transaction_leaves_the_sender_untouched() {
+    let mut f = fixture();
+    let before = f.chain.state.account(&f.user.address()).cloned().unwrap();
+    let too_much = SignedTx::sign(
+        transfer(Identity::generate().address(), 1_000_000 * UNIT, 0, 0),
+        &f.user,
+    );
+    assert_eq!(
+        f.chain.state.apply_tx(&too_much).unwrap_err(),
+        ChainError::InsufficientBalance
+    );
+    let after = f.chain.state.account(&f.user.address()).cloned().unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn self_dealing_loses_fifteen_percent() {
+    let mut f = fixture();
+    // Two keys controlled by the same attacker: a relay and a client.
+    let attacker_relay = Identity::generate();
+    let attacker_client = Identity::generate();
+    let deposit = 100 * UNIT;
+
+    // Fund the attacker's client and give the relay enough stake to register.
+    f.chain.state.accounts.insert(
+        attacker_client.address(),
+        Account {
+            pubkey: attacker_client.public_key(),
+            balance: 1_000 * UNIT,
+            ..Default::default()
+        },
+    );
+    f.chain.state.accounts.insert(
+        attacker_relay.address(),
+        Account {
+            pubkey: attacker_relay.public_key(),
+            balance: 100 * UNIT,
+            stake: PREMIUM_RELAY_STAKE,
+            ..Default::default()
+        },
+    );
+    f.chain.state.total_staked += PREMIUM_RELAY_STAKE;
+
+    let register = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::RegisterRelay {
+                endpoint: "attacker.example:9000".into(),
+                price_per_mb: 1_000,
+                capacity_mbps: 100,
+                identity_key: attacker_relay.public_key(),
+                static_key: [8u8; 32],
+                region: Region::SG,
+            },
+        ),
+        &attacker_relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![register]);
+
+    let expiry = epoch_of(f.chain.height() + 1) + 1;
+    let _ = expiry;
+    let id = channel_id(
+        attacker_client.address(),
+        attacker_relay.address(),
+        0,
+        Region::SG,
+        deposit,
+    );
+    let open = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::OpenChannel {
+                relay: attacker_relay.address(),
+                region: Region::SG,
+                deposit,
+                duration_epochs: 1,
+            },
+        ),
+        &attacker_client,
+    );
+    produce(&mut f.chain, &f.validators, vec![open]);
+
+    let channel_remaining = |f: &Fixture, id: [u8; 32]| {
+        f.chain
+            .state
+            .channels
+            .get(&id)
+            .map(|channel| channel.deposit.saturating_sub(channel.settled))
+            .unwrap_or(0)
+    };
+    let net_before = f.chain.state.net_worth(&attacker_client.address())
+        + f.chain.state.net_worth(&attacker_relay.address())
+        + channel_remaining(&f, id);
+    let burned_before = f.chain.state.burned;
+    let pool_before = f.chain.state.reward_pool;
+
+    let voucher = voucher_for(
+        &attacker_client,
+        &attacker_relay,
+        id,
+        1,
+        4 * 1_048_576,
+        1_000,
+        epoch_of(f.chain.height() + 1),
+    );
+    let amount = voucher.amount as u64;
+    let settle = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::SettleChannel {
+                channel_id: id,
+                voucher,
+            },
+        ),
+        &attacker_relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![settle]);
+
+    let net_after = f.chain.state.net_worth(&attacker_client.address())
+        + f.chain.state.net_worth(&attacker_relay.address())
+        + channel_remaining(&f, id);
+    assert_eq!(net_after, net_before - amount * 15 / 100);
+    assert_eq!(f.chain.state.burned, burned_before + amount * 10 / 100);
+    assert_eq!(f.chain.state.reward_pool, pool_before + amount * 5 / 100);
+}
+
+#[test]
+fn premium_channel_settles_with_85_10_5_split() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let relay = f.relay.clone();
+    let id = open_channel(&mut f, &relay, Region::Global, 100 * UNIT, 0);
+
+    let relay_before = f.chain.state.balance(&f.relay.address());
+    let burned_before = f.chain.state.burned;
+    let pool_before = f.chain.state.reward_pool;
+
+    let voucher = voucher_for(
+        &f.user,
+        &f.relay,
+        id,
+        1,
+        4 * 1_048_576,
+        1_000,
+        epoch_of(f.chain.height() + 1),
+    );
+    let amount = voucher.amount as u64;
+    let settle = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::SettleChannel {
+                channel_id: id,
+                voucher,
+            },
+        ),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![settle]);
+
+    assert_eq!(
+        f.chain.state.balance(&f.relay.address()),
+        relay_before + amount * 85 / 100
+    );
+    assert_eq!(f.chain.state.burned, burned_before + amount * 10 / 100);
+    assert_eq!(f.chain.state.reward_pool, pool_before + amount * 5 / 100);
+    assert_eq!(f.chain.state.channels.get(&id).unwrap().settled, amount);
+}
+
+#[test]
+fn sg_channel_to_global_relay_is_rejected() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let tx = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::OpenChannel {
+                relay: f.relay.address(),
+                region: Region::SG,
+                deposit: 10 * UNIT,
+                duration_epochs: 1,
+            },
+        ),
+        &f.user,
+    );
+    assert_eq!(
+        f.chain.validate_tx(&tx).unwrap_err(),
+        ChainError::RegionMismatch
+    );
+}
+
+#[test]
+fn unstaked_relay_cannot_settle_or_claim() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let relay = f.relay.clone();
+    let id = open_channel(&mut f, &relay, Region::Global, 100 * UNIT, 0);
+
+    let unstake = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::Unstake {
+                amount: 5_000 * UNIT,
+            },
+        ),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![unstake]);
+
+    let voucher = voucher_for(
+        &f.user,
+        &f.relay,
+        id,
+        1,
+        1_048_576,
+        1_000,
+        epoch_of(f.chain.height() + 1),
+    );
+    let settle = SignedTx::sign(
+        Tx::new(
+            2,
+            0,
+            TxKind::SettleChannel {
+                channel_id: id,
+                voucher,
+            },
+        ),
+        &f.relay,
+    );
+    assert_eq!(
+        f.chain.validate_tx(&settle).unwrap_err(),
+        ChainError::InsufficientRelayStake
+    );
+}
+
+#[test]
+fn slash_relay_burns_half_and_rewards_the_whistleblower() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let relay = f.relay.clone();
+    let id = open_channel(&mut f, &relay, Region::Global, 100 * UNIT, 0);
+
+    let ack = |voucher_id: [u8; 32]| {
+        let mut ack = VoucherAck {
+            channel_id: id,
+            seq: 1,
+            voucher_id,
+            relay: f.relay.address(),
+            relay_pubkey: f.relay.public_key(),
+            relay_sig: [0u8; 64],
+        };
+        ack.sign_relay(&f.relay);
+        ack
+    };
+    let proof = FraudProof {
+        ack_a: ack([1u8; 32]),
+        ack_b: ack([2u8; 32]),
+    };
+
+    let whistleblower = Identity::generate();
+    f.chain.state.accounts.insert(
+        whistleblower.address(),
+        Account {
+            pubkey: whistleblower.public_key(),
+            balance: 0,
+            ..Default::default()
+        },
+    );
+    let stake_before = f.chain.state.account(&f.relay.address()).unwrap().stake;
+    let burned_before = f.chain.state.burned;
+    let slash = SignedTx::sign(Tx::new(0, 0, TxKind::SlashRelay { proof }), &whistleblower);
+    produce(&mut f.chain, &f.validators, vec![slash]);
+
+    let half = stake_before / 2;
+    assert_eq!(
+        f.chain.state.account(&f.relay.address()).unwrap().stake,
+        stake_before - half
+    );
+    assert_eq!(f.chain.state.burned, burned_before + half / 2);
+    assert_eq!(
+        f.chain.state.balance(&whistleblower.address()),
+        half - half / 2
+    );
+    assert!(!f.chain.state.relays.contains_key(&f.relay.address()));
+    assert!(f.chain.state.slashed_relays.contains(&f.relay.address()));
+}
+
+#[test]
+fn epoch_emission_scales_with_verified_burn() {
+    let mut f = fixture();
+    // Pretend the previous epoch burned 100 NOCT.
+    f.chain.state.epoch_burn = 100 * UNIT;
+    f.chain.state.last_epoch_minted = u64::MAX;
+    let supply_before = f.chain.state.total_supply;
+    let minted = f
+        .chain
+        .state
+        .begin_block(EPOCH_BLOCKS)
+        .expect("epoch mint succeeds");
+    let expected = nocturne_chain::epoch_emission(1, 100 * UNIT);
+    assert_eq!(minted, expected);
+    assert_eq!(f.chain.state.total_supply, supply_before + expected);
+    assert_eq!(f.chain.state.epoch_burn, 0);
 }

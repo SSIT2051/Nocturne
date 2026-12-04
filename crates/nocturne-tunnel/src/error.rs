@@ -18,6 +18,8 @@ pub enum TunnelError {
     Rejected(String),
     #[error("invalid receipt: {0}")]
     Receipt(String),
+    #[error("invalid voucher: {0}")]
+    Voucher(String),
     #[error("operation timed out")]
     Timeout,
     #[error("destination is not allowed: {0}")]

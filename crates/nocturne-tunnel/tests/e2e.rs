@@ -54,7 +54,7 @@ fn server_config(cfg: &RelayConfig) -> nocturne_wire::ServerConfig {
     }
 }
 
-async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunnel::Receipt>) {
+async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunnel::Settlement>) {
     let identity = Identity::generate();
     let static_key = StaticKey::generate();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -67,6 +67,12 @@ async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunne
         epoch: 3,
         allow_private_targets: true,
         max_session_bytes: 0,
+        allowed_ports: None,
+        require_voucher: false,
+        max_unpaid_bytes: 6 * 1024 * 1024,
+        replay: std::sync::Arc::new(tokio::sync::Mutex::new(nocturne_wire::ReplayCache::new(
+            600,
+        ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
     };
@@ -85,8 +91,8 @@ async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunne
                 else {
                     return;
                 };
-                if let Ok(Some(receipt)) = serve_session(secure, &cfg).await {
-                    let _ = tx.send(receipt).await;
+                if let Ok(settlement) = serve_session(secure, &cfg).await {
+                    let _ = tx.send(settlement).await;
                 }
             });
         }
@@ -137,6 +143,8 @@ async fn socks_client_reaches_echo_through_relay_and_gets_a_receipt() {
         relay_addr: relay.addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(1_000),
+        channel: None,
     });
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -173,10 +181,11 @@ async fn socks_client_reaches_echo_through_relay_and_gets_a_receipt() {
     assert_eq!(receipt.bytes_down, payload.len() as u64);
     assert_eq!(receipt.amount(), 1_000);
 
-    let relay_receipt = timeout(Duration::from_secs(10), receipts.recv())
+    let settlement = timeout(Duration::from_secs(10), receipts.recv())
         .await
-        .expect("relay side receipt within timeout")
-        .expect("relay side receipt present");
+        .expect("relay side settlement within timeout")
+        .expect("relay side settlement present");
+    let relay_receipt = settlement.receipt.expect("relay side receipt present");
     relay_receipt.validate().expect("relay receipt is valid");
     assert_eq!(relay_receipt.id(), receipt.id());
 }
@@ -195,6 +204,12 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
         epoch: 0,
         allow_private_targets: false,
         max_session_bytes: 0,
+        allowed_ports: None,
+        require_voucher: false,
+        max_unpaid_bytes: 6 * 1024 * 1024,
+        replay: std::sync::Arc::new(tokio::sync::Mutex::new(nocturne_wire::ReplayCache::new(
+            600,
+        ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
     };
@@ -216,6 +231,8 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
         relay_addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(1),
+        channel: None,
     };
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -247,6 +264,12 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
         epoch: 0,
         allow_private_targets: true,
         max_session_bytes: 0,
+        allowed_ports: None,
+        require_voucher: false,
+        max_unpaid_bytes: 6 * 1024 * 1024,
+        replay: std::sync::Arc::new(tokio::sync::Mutex::new(nocturne_wire::ReplayCache::new(
+            600,
+        ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
     });
@@ -269,6 +292,8 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
         relay_addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(2_000),
+        channel: None,
     });
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -289,16 +314,20 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
     assert_eq!(echoed, payload);
     app.shutdown().await.unwrap();
 
-    let receipt = timeout(Duration::from_secs(10), relay_rx.recv())
+    let settlement = timeout(Duration::from_secs(10), relay_rx.recv())
         .await
-        .expect("hosted relay issued a receipt")
-        .expect("receipt present");
+        .expect("hosted relay issued a settlement")
+        .expect("settlement present");
+    let receipt = settlement.receipt.expect("receipt present");
     receipt.validate().expect("receipt is valid");
 
     let snapshot = stats.snapshot();
     assert_eq!(snapshot.sessions, 1, "one session served");
     assert_eq!(snapshot.bytes, 2 * payload.len() as u64);
-    assert_eq!(snapshot.earned, 2_000, "one mebibyte at the advertised price");
+    assert_eq!(
+        snapshot.earned, 2_000,
+        "one mebibyte at the advertised price"
+    );
 }
 
 /// Split tunnelling: a bypassed host is dialled directly and never reaches the
@@ -318,6 +347,8 @@ async fn bypassed_host_is_dialled_directly() {
         relay_addr: relay.addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(1_000),
+        channel: None,
     });
     let policy = Arc::new(ClientPolicy {
         bypass: vec!["127.0.0.1".into()],
@@ -343,7 +374,9 @@ async fn bypassed_host_is_dialled_directly() {
 
     // The relay must not have seen this flow.
     assert!(
-        timeout(Duration::from_millis(500), receipts.recv()).await.is_err(),
+        timeout(Duration::from_millis(500), receipts.recv())
+            .await
+            .is_err(),
         "a bypassed flow must not reach the relay"
     );
 }

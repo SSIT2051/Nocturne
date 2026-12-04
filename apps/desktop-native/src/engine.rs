@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use nocturne_crypto::{identity_from_phrase, static_key_from_phrase, Identity, StaticKey};
 use nocturne_tunnel::{
-    serve_relay, serve_socks_with, ClientConfig, ClientPolicy, Receipt, RelayConfig,
-    RelaySnapshot, RelayStats,
+    serve_relay, serve_socks_with, ClientConfig, ClientPolicy, Receipt, RelayConfig, RelaySnapshot,
+    RelayStats,
 };
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -98,6 +98,8 @@ fn build_client(
         relay_addr: addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        relay_price_per_mb: Some(relay.price_per_mb),
+        channel: None,
     }))
 }
 
@@ -155,6 +157,12 @@ async fn run_tunnel(
 
     let _ = serve_socks_with(listener, cfg, Arc::new(policy), tx).await;
     shared.lock().unwrap().tunnel = None;
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Engine {
@@ -268,13 +276,7 @@ impl Engine {
     }
 
     /// Serve other clients from this machine while the tunnel is not in use.
-    pub fn start_hosting(
-        &mut self,
-        phrase: String,
-        account: String,
-        port: u16,
-        price_per_mb: u64,
-    ) {
+    pub fn start_hosting(&mut self, phrase: String, account: String, port: u16, price_per_mb: u64) {
         let (identity, static_key) = match parse_identity(&phrase, &account) {
             Ok(keys) => keys,
             Err(e) => {
@@ -299,7 +301,7 @@ impl Engine {
 
             let cfg = Arc::new(RelayConfig::new(identity, static_key, price_per_mb));
             let stats = Arc::new(RelayStats::default());
-            let (tx, mut rx) = mpsc::channel::<Receipt>(16);
+            let (tx, mut rx) = mpsc::channel::<nocturne_tunnel::Settlement>(16);
 
             {
                 let mut state = shared.lock().unwrap();
@@ -319,9 +321,17 @@ impl Engine {
                 }
             });
 
-            // Receipts stay in memory for this session; settling them is the
+            // Settlements stay in memory for this session; claiming them is the
             // node's job, so draining the channel keeps the relay moving.
-            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let settlement_shared = shared.clone();
+            tokio::spawn(async move {
+                while let Some(settlement) = rx.recv().await {
+                    if let Some(tunnel) = settlement_shared.lock().unwrap().tunnel.as_mut() {
+                        tunnel.sessions += 1;
+                        tunnel.bytes += settlement.total_bytes();
+                    }
+                }
+            });
 
             let _ = serve_relay(listener, cfg, stats, tx).await;
         });

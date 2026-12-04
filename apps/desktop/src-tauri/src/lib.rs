@@ -18,7 +18,6 @@ use tauri::State;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-
 const RPC: &str = "http://127.0.0.1:8545";
 const SOCKS_ADDR: &str = "127.0.0.1:1080";
 
@@ -103,6 +102,8 @@ async fn start_tunnel(
         relay_addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        relay_price_per_mb: Some(chosen.price_per_mb),
+        channel: None,
     });
 
     let listener = TcpListener::bind(SOCKS_ADDR)

@@ -18,7 +18,8 @@ pub fn resolve_over_tcp(socks: SocketAddr, query: &[u8]) -> io::Result<Vec<u8>> 
             port: 53,
         },
     )?;
-    let length = u16::try_from(query.len()).map_err(|_| io::Error::other("dns: query too large"))?;
+    let length =
+        u16::try_from(query.len()).map_err(|_| io::Error::other("dns: query too large"))?;
     stream.write_all(&length.to_be_bytes())?;
     stream.write_all(query)?;
 

@@ -7,18 +7,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nocturne_crypto::hash::hash_domain;
-use nocturne_crypto::Address;
+use nocturne_crypto::hash::{hash_domain, hash_parts};
+use nocturne_crypto::{Address, PaymentVoucher};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChainError;
 use crate::params::{
-    boost_multiplier_pct, emission_at, epoch_of, relay_epoch_capacity_bytes, BID_VALID_BLOCKS,
-    BOOST_LOCK_BLOCKS, BOOSTER_SHARE_PCT, MARKET_FLOOR_PRICE, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN,
-    MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE, MIN_RELAY_STAKE, MIN_VALIDATOR_STAKE,
-    RELAY_REWARD_SHARE_PCT, UNBONDING_BLOCKS,
+    boost_multiplier_pct, epoch_emission, epoch_of, relay_epoch_capacity_bytes, Region,
+    BID_VALID_BLOCKS, BOOSTER_SHARE_PCT, BOOST_LOCK_BLOCKS, MARKET_FLOOR_PRICE, MAX_CHANNEL_EPOCHS,
+    MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE,
+    MIN_VALIDATOR_STAKE, PREMIUM_BURN_PCT, PREMIUM_POOL_PCT, RELAY_SLASH_BURN_PCT,
+    UNBONDING_BLOCKS,
 };
-use crate::tx::{SignedTx, TxKind};
+use crate::tx::{FraudProof, SignedTx, TxKind};
+
+/// Highest round-trip time a geo probe may report and still count as healthy.
+pub const GEO_PROBE_MAX_RTT_MS: u32 = 250;
 
 /// Per account ledger entry.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -50,6 +54,12 @@ pub struct RelayInfo {
     pub identity_key: [u8; 32],
     /// X25519 static public key clients pin.
     pub static_key: [u8; 32],
+    /// Community or premium region.
+    pub region: Region,
+    /// Epoch reward multiplier, 100 when healthy and 0 after a failed probe.
+    pub uptime_sla_multiplier: u64,
+    /// Epoch of the last accepted geo probe.
+    pub last_probe_epoch: u64,
     /// Height of the most recent registration.
     pub registered_at: u64,
     /// Lifetime earnings.
@@ -91,6 +101,42 @@ pub struct BidInfo {
     pub expires_at: u64,
 }
 
+impl BidInfo {
+    /// Tokens held in escrow for this bid.
+    pub fn escrow(&self) -> u64 {
+        self.price_per_mb.saturating_mul(self.size_mb)
+    }
+}
+
+/// A paid tunnel channel between one client and one relay.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EscrowChannel {
+    /// Channel identifier.
+    pub id: [u8; 32],
+    /// Client that funded the channel.
+    pub client: Address,
+    /// Relay that may settle it.
+    pub relay: Address,
+    /// Region requested by the client.
+    pub region: Region,
+    /// Tokens locked at open.
+    pub deposit: u64,
+    /// Tokens already settled.
+    pub settled: u64,
+    /// Highest voucher sequence seen.
+    pub last_seq: u64,
+    /// Cumulative bytes up at the last settlement.
+    pub last_bytes_up: u64,
+    /// Cumulative bytes down at the last settlement.
+    pub last_bytes_down: u64,
+    /// Epoch the channel was opened.
+    pub opened_epoch: u64,
+    /// Epoch after which the client may close and refund the remainder.
+    pub expiry_epoch: u64,
+    /// Whether the channel is closed.
+    pub closed: bool,
+}
+
 /// What the auction cleared at.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Market {
@@ -119,7 +165,7 @@ pub struct State {
     pub relays: BTreeMap<Address, RelayInfo>,
     /// Receipt identifiers that have already been paid.
     pub used_receipts: BTreeSet<[u8; 32]>,
-    /// Total minted supply.
+    /// Total minted supply, gross of burns.
     pub total_supply: u64,
     /// Sum of all active stake.
     pub total_staked: u64,
@@ -133,8 +179,18 @@ pub struct State {
     pub base_fee: u64,
     /// Epoch the demand counter below refers to.
     pub epoch_index: u64,
-    /// Bytes claimed by relays in that epoch. Drives emission.
+    /// Bytes claimed by relays in that epoch. Drives legacy emission.
     pub epoch_bytes: u64,
+    /// Verified premium burn in the current epoch. Drives the next emission.
+    pub epoch_burn: u64,
+    /// Verified premium bytes per relay in the current epoch.
+    pub epoch_verified_bytes: BTreeMap<Address, u64>,
+    /// Last epoch for which emission was minted.
+    pub last_epoch_minted: u64,
+    /// Paid escrow channels.
+    pub channels: BTreeMap<[u8; 32], EscrowChannel>,
+    /// Relays that have already been slashed.
+    pub slashed_relays: BTreeSet<Address>,
     /// Tokens locked behind relays, keyed by (relay, owner).
     pub boosts: BTreeMap<BoostKey, BoostPosition>,
     /// Live bandwidth bids, one per bidder.
@@ -160,6 +216,11 @@ impl State {
             base_fee: 0,
             epoch_index: 0,
             epoch_bytes: 0,
+            epoch_burn: 0,
+            epoch_verified_bytes: BTreeMap::new(),
+            last_epoch_minted: u64::MAX,
+            channels: BTreeMap::new(),
+            slashed_relays: BTreeSet::new(),
             boosts: BTreeMap::new(),
             bids: BTreeMap::new(),
             market: Market {
@@ -173,6 +234,26 @@ impl State {
     pub fn state_root(&self) -> [u8; 32] {
         let body = bincode::serialize(self).expect("state is serializable");
         hash_domain("nocturne/state", &body)
+    }
+
+    /// Gross tokens ever minted.
+    pub fn total_minted(&self) -> u64 {
+        self.total_supply
+    }
+
+    /// Tokens permanently destroyed.
+    pub fn total_burned(&self) -> u64 {
+        self.burned
+    }
+
+    /// Tokens still in circulation.
+    pub fn circulating_supply(&self) -> u64 {
+        self.total_supply.saturating_sub(self.burned)
+    }
+
+    /// Tokens that may still be minted before the hard cap.
+    pub fn mintable_headroom(&self) -> u64 {
+        MAX_SUPPLY.saturating_sub(self.circulating_supply())
     }
 
     /// Claimed bytes that count towards the demand signal at `height`.
@@ -219,9 +300,10 @@ impl State {
     fn bind(&mut self, address: Address, pubkey: [u8; 32]) -> Result<(), ChainError> {
         match self.accounts.get_mut(&address) {
             Some(account) => {
-                if account.pubkey != pubkey {
+                if account.pubkey != pubkey && account.pubkey != [0u8; 32] {
                     return Err(ChainError::KeyMismatch);
                 }
+                account.pubkey = pubkey;
                 Ok(())
             }
             None => {
@@ -237,12 +319,13 @@ impl State {
         }
     }
 
-    /// Credit `amount` to `address`.
+    /// Credit `amount` to `address`, creating the account if needed.
+    ///
+    /// A transfer to a fresh address must work: that is how a new user receives
+    /// their first tokens. The account starts with a zero public key and is
+    /// bound the first time it sends a transaction.
     pub fn credit(&mut self, address: Address, amount: u64) -> Result<(), ChainError> {
-        let account = self
-            .accounts
-            .get_mut(&address)
-            .ok_or(ChainError::InsufficientBalance)?;
+        let account = self.accounts.entry(address).or_default();
         account.balance = account
             .balance
             .checked_add(amount)
@@ -316,9 +399,8 @@ impl State {
             .collect();
         for (bidder, bid) in expired {
             self.bids.remove(&bidder);
-            let escrow = bid.price_per_mb.saturating_mul(bid.size_mb);
             if let Some(account) = self.accounts.get_mut(&bidder) {
-                account.balance = account.balance.saturating_add(escrow);
+                account.balance = account.balance.saturating_add(bid.escrow());
             }
         }
         if !self.bids.is_empty() || height % crate::params::EPOCH_BLOCKS == 0 {
@@ -341,7 +423,7 @@ impl State {
         let supply_mb = supply_bytes / (1024 * 1024);
 
         let mut bids: Vec<&BidInfo> = self.bids.values().collect();
-        bids.sort_by(|a, b| b.price_per_mb.cmp(&a.price_per_mb));
+        bids.sort_by_key(|bid| std::cmp::Reverse(bid.price_per_mb));
 
         let mut filled = 0u64;
         let mut clearing = MARKET_FLOOR_PRICE;
@@ -377,9 +459,8 @@ impl State {
 
     /// Apply one signed transaction.
     ///
-    /// The transaction is applied atomically: on error nothing is mutated.
-    /// Callers that need this guarantee should work on a clone, which is what
-    /// block validation does.
+    /// All checks run before any balance or nonce is touched, so an invalid
+    /// transaction leaves the state exactly as it was.
     pub fn apply_tx(&mut self, signed: &SignedTx) -> Result<(), ChainError> {
         if signed.tx.chain_id != self.chain_id {
             return Err(ChainError::WrongChainId {
@@ -388,13 +469,25 @@ impl State {
             });
         }
         let sender = signed.verify()?;
-        self.bind(sender, signed.signer)?;
-
-        let account = self.accounts.get(&sender).expect("just bound");
-        if account.nonce != signed.tx.nonce {
+        let (nonce, balance, stake) = match self.accounts.get(&sender) {
+            Some(account) => {
+                if account.pubkey != [0u8; 32] && account.pubkey != signed.signer {
+                    return Err(ChainError::KeyMismatch);
+                }
+                (account.nonce, account.balance, account.stake)
+            }
+            None => (0, 0, 0),
+        };
+        if nonce != signed.tx.nonce {
             return Err(ChainError::Nonce {
-                expected: account.nonce,
+                expected: nonce,
                 actual: signed.tx.nonce,
+            });
+        }
+        if signed.tx.fee < self.base_fee {
+            return Err(ChainError::FeeTooLow {
+                required: self.base_fee,
+                actual: signed.tx.fee,
             });
         }
         let required = signed
@@ -402,21 +495,120 @@ impl State {
             .fee
             .checked_add(signed.tx.transfer_value())
             .ok_or(ChainError::Overflow)?;
-        if account.balance < required {
+        if balance < required {
             return Err(ChainError::InsufficientBalance);
         }
-        let stake = account.stake;
         let height = self.height;
+        let current_epoch = epoch_of(height);
 
-        // Debit the fee and value up front, then apply the action.
+        // Validate the action without mutating anything.
+        match &signed.tx.kind {
+            TxKind::Transfer { .. } | TxKind::Stake { .. } => {}
+            TxKind::Unstake { amount } => {
+                if stake < *amount {
+                    return Err(ChainError::InsufficientStake);
+                }
+            }
+            TxKind::RegisterRelay {
+                endpoint,
+                price_per_mb,
+                identity_key,
+                region,
+                ..
+            } => {
+                if endpoint.is_empty() || endpoint.len() > MAX_ENDPOINT_LEN {
+                    return Err(ChainError::BadEndpoint);
+                }
+                if !(MIN_RELAY_PRICE..=MAX_RELAY_PRICE).contains(price_per_mb) {
+                    return Err(ChainError::BadRelayPrice);
+                }
+                if Address::from_public_key(identity_key) != sender {
+                    return Err(ChainError::KeyMismatch);
+                }
+                if stake < region.min_relay_stake() {
+                    return Err(ChainError::InsufficientRelayStake);
+                }
+            }
+            TxKind::ClaimRelay { receipt } => {
+                self.validate_claim(sender, receipt, stake)?;
+            }
+            TxKind::Boost { relay, amount } => {
+                if *amount == 0 {
+                    return Err(ChainError::BadBoost);
+                }
+                if !self.relays.contains_key(relay) {
+                    return Err(ChainError::UnknownRelay);
+                }
+            }
+            TxKind::Bid {
+                relay,
+                price_per_mb,
+                size_mb,
+            } => {
+                if !self.relays.contains_key(relay) {
+                    return Err(ChainError::UnknownRelay);
+                }
+                if *size_mb == 0 {
+                    return Err(ChainError::BadBid);
+                }
+                if !(MIN_RELAY_PRICE..=MAX_RELAY_PRICE).contains(price_per_mb) {
+                    return Err(ChainError::BadRelayPrice);
+                }
+            }
+            TxKind::OpenChannel {
+                relay,
+                region,
+                deposit,
+                duration_epochs,
+            } => {
+                if *deposit == 0 || *duration_epochs == 0 || *duration_epochs > MAX_CHANNEL_EPOCHS {
+                    return Err(ChainError::BadChannel);
+                }
+                let relay_info = self.relays.get(relay).ok_or(ChainError::UnknownRelay)?;
+                if *region != Region::Global && relay_info.region != *region {
+                    return Err(ChainError::RegionMismatch);
+                }
+            }
+            TxKind::SettleChannel {
+                channel_id,
+                voucher,
+            } => {
+                self.validate_settle(sender, channel_id, voucher, stake)?;
+            }
+            TxKind::CloseChannel { channel_id } => {
+                self.validate_close(sender, channel_id)?;
+            }
+            TxKind::SlashRelay { proof } => {
+                self.validate_slash(sender, proof)?;
+            }
+            TxKind::RecordProbe {
+                relay,
+                region,
+                epoch,
+                ..
+            } => {
+                if stake < MIN_VALIDATOR_STAKE {
+                    return Err(ChainError::NotAValidator);
+                }
+                let relay_info = self.relays.get(relay).ok_or(ChainError::UnknownRelay)?;
+                if relay_info.region != *region {
+                    return Err(ChainError::RegionMismatch);
+                }
+                if *epoch != current_epoch {
+                    return Err(ChainError::ReceiptEpoch);
+                }
+            }
+        }
+
+        // Commit: bind the sender, debit fee and value, advance the nonce.
+        self.bind(sender, signed.signer)?;
         {
-            let account = self.accounts.get_mut(&sender).expect("exists");
+            let account = self.accounts.get_mut(&sender).expect("bound above");
             account.balance -= required;
             account.nonce += 1;
         }
-        let burned_share = self.base_fee.min(signed.tx.fee);
-        self.burned = self.burned.saturating_add(burned_share);
-        self.fee_pool = self.fee_pool.saturating_add(signed.tx.fee - burned_share);
+        self.burned = self.burned.saturating_add(self.base_fee);
+        self.fee_pool = self.fee_pool.saturating_add(signed.tx.fee - self.base_fee);
 
         match &signed.tx.kind {
             TxKind::Transfer { to, amount } => {
@@ -434,9 +626,6 @@ impl State {
                     .ok_or(ChainError::Overflow)?;
             }
             TxKind::Unstake { amount } => {
-                if stake < *amount {
-                    return Err(ChainError::InsufficientStake);
-                }
                 let unlock = height.saturating_add(UNBONDING_BLOCKS);
                 let account = self.accounts.get_mut(&sender).expect("exists");
                 account.stake -= amount;
@@ -450,29 +639,20 @@ impl State {
                 capacity_mbps,
                 identity_key,
                 static_key,
+                region,
             } => {
-                if endpoint.is_empty() || endpoint.len() > MAX_ENDPOINT_LEN {
-                    return Err(ChainError::BadEndpoint);
-                }
-                if !(MIN_RELAY_PRICE..=MAX_RELAY_PRICE).contains(price_per_mb) {
-                    return Err(ChainError::BadRelayPrice);
-                }
-                if Address::from_public_key(identity_key) != sender {
-                    return Err(ChainError::KeyMismatch);
-                }
-                let account = self.accounts.get(&sender).expect("exists");
-                if account.stake < MIN_RELAY_STAKE {
-                    return Err(ChainError::InsufficientRelayStake);
-                }
                 let entry = self.relays.entry(sender).or_insert_with(|| RelayInfo {
                     endpoint: endpoint.clone(),
                     price_per_mb: *price_per_mb,
                     capacity_mbps: *capacity_mbps,
                     identity_key: *identity_key,
                     static_key: *static_key,
+                    region: *region,
+                    uptime_sla_multiplier: 100,
+                    last_probe_epoch: 0,
                     registered_at: height,
                     earned: 0,
-                    epoch: epoch_of(height),
+                    epoch: current_epoch,
                     claimed_this_epoch: 0,
                 });
                 entry.endpoint = endpoint.clone();
@@ -480,18 +660,14 @@ impl State {
                 entry.capacity_mbps = *capacity_mbps;
                 entry.identity_key = *identity_key;
                 entry.static_key = *static_key;
+                entry.region = *region;
                 entry.registered_at = height;
             }
             TxKind::ClaimRelay { receipt } => {
-                self.claim_receipt(sender, receipt)?;
+                let amount = receipt.amount();
+                self.apply_claim(sender, receipt, amount);
             }
             TxKind::Boost { relay, amount } => {
-                if *amount == 0 {
-                    return Err(ChainError::BadBoost);
-                }
-                if !self.relays.contains_key(relay) {
-                    return Err(ChainError::UnknownRelay);
-                }
                 let key = BoostKey {
                     relay: *relay,
                     owner: sender,
@@ -511,14 +687,12 @@ impl State {
                 price_per_mb,
                 size_mb,
             } => {
-                if !self.relays.contains_key(relay) {
-                    return Err(ChainError::UnknownRelay);
-                }
-                if *size_mb == 0 {
-                    return Err(ChainError::BadBid);
-                }
-                if !(MIN_RELAY_PRICE..=MAX_RELAY_PRICE).contains(price_per_mb) {
-                    return Err(ChainError::BadRelayPrice);
+                // Replacing a bid refunds the old escrow instead of silently
+                // keeping it.
+                if let Some(previous) = self.bids.remove(&sender) {
+                    if let Some(account) = self.accounts.get_mut(&sender) {
+                        account.balance = account.balance.saturating_add(previous.escrow());
+                    }
                 }
                 self.bids.insert(
                     sender,
@@ -531,14 +705,68 @@ impl State {
                 );
                 self.recompute_market();
             }
+            TxKind::OpenChannel {
+                relay,
+                region,
+                deposit,
+                duration_epochs,
+            } => {
+                let expiry_epoch = current_epoch.saturating_add(*duration_epochs);
+                let id = channel_id(sender, *relay, signed.tx.nonce, *region, *deposit);
+                self.channels.insert(
+                    id,
+                    EscrowChannel {
+                        id,
+                        client: sender,
+                        relay: *relay,
+                        region: *region,
+                        deposit: *deposit,
+                        settled: 0,
+                        last_seq: 0,
+                        last_bytes_up: 0,
+                        last_bytes_down: 0,
+                        opened_epoch: current_epoch,
+                        expiry_epoch,
+                        closed: false,
+                    },
+                );
+            }
+            TxKind::SettleChannel {
+                channel_id,
+                voucher,
+            } => {
+                self.apply_settle(sender, *channel_id, voucher);
+            }
+            TxKind::CloseChannel { channel_id } => {
+                self.apply_close(sender, *channel_id);
+            }
+            TxKind::SlashRelay { proof } => {
+                self.apply_slash(sender, proof);
+            }
+            TxKind::RecordProbe {
+                relay,
+                rtt_ms,
+                epoch,
+                ..
+            } => {
+                if let Some(entry) = self.relays.get_mut(relay) {
+                    entry.uptime_sla_multiplier = if *rtt_ms <= GEO_PROBE_MAX_RTT_MS {
+                        100
+                    } else {
+                        0
+                    };
+                    entry.last_probe_epoch = *epoch;
+                }
+            }
         }
         Ok(())
     }
 
-    fn claim_receipt(
-        &mut self,
+    fn validate_claim(
+        &self,
         sender: Address,
         receipt: &nocturne_tunnel::Receipt,
+        stake: u64,
     ) -> Result<(), ChainError> {
         receipt.validate().map_err(ChainError::BadReceipt)?;
         if receipt.relay != sender {
@@ -547,15 +775,17 @@ impl State {
             ));
         }
         let relay = self.relays.get(&sender).ok_or(ChainError::UnknownRelay)?;
+        if stake < relay.region.min_relay_stake() {
+            return Err(ChainError::InsufficientRelayStake);
+        }
         if receipt.price_per_mb != relay.price_per_mb {
             return Err(ChainError::ReceiptPriceMismatch);
         }
         let current_epoch = epoch_of(self.height);
-        if receipt.epoch > current_epoch || receipt.epoch + 1 < current_epoch {
+        if receipt.epoch > current_epoch || receipt.epoch.saturating_add(1) < current_epoch {
             return Err(ChainError::ReceiptEpoch);
         }
-        let id = receipt.id();
-        if self.used_receipts.contains(&id) {
+        if self.used_receipts.contains(&receipt.id()) {
             return Err(ChainError::ReceiptReused);
         }
         let amount = receipt.amount();
@@ -570,29 +800,36 @@ impl State {
         if self.reward_pool < amount {
             return Err(ChainError::EmptyRewardPool);
         }
+        Ok(())
+    }
 
+    fn apply_claim(&mut self, sender: Address, receipt: &nocturne_tunnel::Receipt, amount: u64) {
+        let current_epoch = epoch_of(self.height);
         self.reward_pool -= amount;
-        self.used_receipts.insert(id);
+        self.used_receipts.insert(receipt.id());
         if self.epoch_index != current_epoch {
             self.epoch_index = current_epoch;
             self.epoch_bytes = 0;
         }
         self.epoch_bytes = self.epoch_bytes.saturating_add(receipt.total_bytes());
+
         let multiplier = self.boost_multiplier_of(&sender);
-        let boosted = amount.saturating_mul(multiplier.saturating_sub(100))
-            / 100
-            * BOOSTER_SHARE_PCT
-            / 100;
+        let boosted =
+            amount.saturating_mul(multiplier.saturating_sub(100)) / 100 * BOOSTER_SHARE_PCT / 100;
         // A boost can never take more than half of a relay's receipts, otherwise
         // locking capital would be a way to capture the network's payments.
         let booster_cut = boosted.min(amount / 2);
         let to_relay = amount - booster_cut;
-
         if booster_cut > 0 {
             self.pay_boosters(&sender, booster_cut);
         }
 
         let relay = self.relays.get_mut(&sender).expect("checked");
+        let claimed = if relay.epoch == current_epoch {
+            relay.claimed_this_epoch
+        } else {
+            0
+        };
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(amount);
         relay.earned = relay.earned.saturating_add(amount);
@@ -601,36 +838,292 @@ impl State {
             .get_mut(&sender)
             .expect("relay has an account");
         account.balance = account.balance.saturating_add(to_relay);
+    }
+
+    fn validate_settle(
+        &self,
+        sender: Address,
+        channel_id: &[u8; 32],
+        voucher: &PaymentVoucher,
+        stake: u64,
+    ) -> Result<(), ChainError> {
+        let channel = self
+            .channels
+            .get(channel_id)
+            .ok_or(ChainError::UnknownChannel)?;
+        if channel.closed {
+            return Err(ChainError::ChannelClosed);
+        }
+        if channel.relay != sender {
+            return Err(ChainError::NotChannelRelay);
+        }
+        if voucher.channel_id != *channel_id || voucher.client != channel.client {
+            return Err(ChainError::BadVoucher(
+                "voucher does not belong to this channel".into(),
+            ));
+        }
+        if voucher.relay != sender {
+            return Err(ChainError::BadVoucher(
+                "voucher names a different relay".into(),
+            ));
+        }
+        let relay = self.relays.get(&sender).ok_or(ChainError::UnknownRelay)?;
+        if stake < relay.region.min_relay_stake() {
+            return Err(ChainError::InsufficientRelayStake);
+        }
+        voucher
+            .validate(relay.price_per_mb)
+            .map_err(ChainError::BadVoucher)?;
+        if voucher.seq <= channel.last_seq {
+            return Err(ChainError::BadVoucher(
+                "voucher sequence must increase".into(),
+            ));
+        }
+        if voucher.amount < channel.settled as u128 || voucher.amount > channel.deposit as u128 {
+            return Err(ChainError::BadVoucher(
+                "voucher amount is outside the channel deposit".into(),
+            ));
+        }
+        let current_epoch = epoch_of(self.height);
+        if voucher.epoch > current_epoch || voucher.epoch.saturating_add(1) < current_epoch {
+            return Err(ChainError::ReceiptEpoch);
+        }
+        if current_epoch > channel.expiry_epoch.saturating_add(1) {
+            return Err(ChainError::ChannelExpired);
+        }
+        let delta = (voucher.amount - channel.settled as u128) as u64;
+        let claimed = if relay.epoch == current_epoch {
+            relay.claimed_this_epoch
+        } else {
+            0
+        };
+        if claimed.saturating_add(delta) > MAX_CLAIM_PER_EPOCH {
+            return Err(ChainError::ClaimLimit);
+        }
         Ok(())
     }
 
-    /// Mint the block reward and pay the proposer.
+    fn apply_settle(&mut self, sender: Address, channel_id: [u8; 32], voucher: &PaymentVoucher) {
+        let current_epoch = epoch_of(self.height);
+        let (delta, bytes_delta) = {
+            let channel = self.channels.get_mut(&channel_id).expect("checked");
+            let delta = (voucher.amount - channel.settled as u128) as u64;
+            let bytes_delta = voucher
+                .bytes_up
+                .saturating_sub(channel.last_bytes_up)
+                .saturating_add(voucher.bytes_down.saturating_sub(channel.last_bytes_down));
+            channel.settled = voucher.amount as u64;
+            channel.last_seq = voucher.seq;
+            channel.last_bytes_up = voucher.bytes_up;
+            channel.last_bytes_down = voucher.bytes_down;
+            (delta, bytes_delta)
+        };
+
+        let burn = delta * PREMIUM_BURN_PCT / 100;
+        let pool = delta * PREMIUM_POOL_PCT / 100;
+        let relay_share = delta.saturating_sub(burn).saturating_sub(pool);
+        self.burned = self.burned.saturating_add(burn);
+        self.reward_pool = self.reward_pool.saturating_add(pool);
+        self.epoch_burn = self.epoch_burn.saturating_add(burn);
+        self.epoch_verified_bytes
+            .entry(sender)
+            .and_modify(|bytes| *bytes = bytes.saturating_add(bytes_delta))
+            .or_insert(bytes_delta);
+
+        let relay = self.relays.get_mut(&sender).expect("checked");
+        let claimed = if relay.epoch == current_epoch {
+            relay.claimed_this_epoch
+        } else {
+            0
+        };
+        relay.epoch = current_epoch;
+        relay.claimed_this_epoch = claimed.saturating_add(delta);
+        relay.earned = relay.earned.saturating_add(relay_share);
+        let account = self
+            .accounts
+            .get_mut(&sender)
+            .expect("relay has an account");
+        account.balance = account.balance.saturating_add(relay_share);
+    }
+
+    fn validate_close(&self, sender: Address, channel_id: &[u8; 32]) -> Result<(), ChainError> {
+        let channel = self
+            .channels
+            .get(channel_id)
+            .ok_or(ChainError::UnknownChannel)?;
+        if channel.closed {
+            return Err(ChainError::ChannelClosed);
+        }
+        if sender != channel.client && sender != channel.relay {
+            return Err(ChainError::BadChannel);
+        }
+        let current_epoch = epoch_of(self.height);
+        if sender == channel.client
+            && current_epoch <= channel.expiry_epoch
+            && channel.settled < channel.deposit
+        {
+            return Err(ChainError::ChannelNotExpired);
+        }
+        Ok(())
+    }
+
+    fn apply_close(&mut self, _sender: Address, channel_id: [u8; 32]) {
+        let channel = self.channels.remove(&channel_id).expect("checked");
+        let refund = channel.deposit.saturating_sub(channel.settled);
+        if refund > 0 {
+            let _ = self.credit(channel.client, refund);
+        }
+    }
+
+    fn validate_slash(&self, _sender: Address, proof: &FraudProof) -> Result<(), ChainError> {
+        proof
+            .ack_a
+            .verify_relay()
+            .map_err(ChainError::BadFraudProof)?;
+        proof
+            .ack_b
+            .verify_relay()
+            .map_err(ChainError::BadFraudProof)?;
+        if proof.ack_a.relay != proof.ack_b.relay {
+            return Err(ChainError::BadFraudProof(
+                "acknowledgements name different relays".into(),
+            ));
+        }
+        if proof.ack_a.channel_id != proof.ack_b.channel_id || proof.ack_a.seq != proof.ack_b.seq {
+            return Err(ChainError::BadFraudProof(
+                "acknowledgements are for different channel or sequence".into(),
+            ));
+        }
+        if proof.ack_a.voucher_id == proof.ack_b.voucher_id {
+            return Err(ChainError::BadFraudProof(
+                "acknowledgements are identical".into(),
+            ));
+        }
+        let relay = proof.ack_a.relay;
+        if self.slashed_relays.contains(&relay) {
+            return Err(ChainError::RelaySlashed);
+        }
+        let channel = self
+            .channels
+            .get(&proof.ack_a.channel_id)
+            .ok_or(ChainError::UnknownChannel)?;
+        if channel.relay != relay {
+            return Err(ChainError::BadFraudProof(
+                "channel belongs to a different relay".into(),
+            ));
+        }
+        let account = self.accounts.get(&relay).ok_or(ChainError::UnknownRelay)?;
+        if account.stake == 0 {
+            return Err(ChainError::InsufficientStake);
+        }
+        Ok(())
+    }
+
+    fn apply_slash(&mut self, sender: Address, proof: &FraudProof) {
+        let relay = proof.ack_a.relay;
+        let slash = {
+            let account = self.accounts.get_mut(&relay).expect("checked");
+            let slash = account.stake / 2;
+            account.stake = account.stake.saturating_sub(slash);
+            slash
+        };
+        self.total_staked = self.total_staked.saturating_sub(slash);
+        let burn = slash * RELAY_SLASH_BURN_PCT / 100;
+        let reward = slash.saturating_sub(burn);
+        self.burned = self.burned.saturating_add(burn);
+        let _ = self.credit(sender, reward);
+        self.relays.remove(&relay);
+        self.slashed_relays.insert(relay);
+        for channel in self.channels.values_mut() {
+            if channel.relay == relay {
+                channel.closed = true;
+            }
+        }
+    }
+
+    /// Mint the epoch emission and distribute it to the relays that carried
+    /// verified paid traffic in the previous epoch.
     ///
-    /// Returns the reward actually minted (zero once the supply cap is hit).
+    /// Called once at the start of a block, before transactions, so the
+    /// previous epoch's counters are still intact.
+    pub fn begin_block(&mut self, height: u64) -> Result<u64, ChainError> {
+        let current_epoch = epoch_of(height);
+        if self.last_epoch_minted == current_epoch {
+            return Ok(0);
+        }
+        let emission = epoch_emission(current_epoch, self.epoch_burn).min(self.mintable_headroom());
+        if emission > 0 {
+            self.total_supply = self.total_supply.saturating_add(emission);
+            let weights: Vec<(Address, u128)> = self
+                .relays
+                .iter()
+                .filter_map(|(address, relay)| {
+                    let account = self.accounts.get(address)?;
+                    if account.stake < relay.region.min_relay_stake()
+                        || relay.uptime_sla_multiplier == 0
+                    {
+                        return None;
+                    }
+                    let bytes = self.epoch_verified_bytes.get(address).copied().unwrap_or(0);
+                    if bytes == 0 {
+                        return None;
+                    }
+                    Some((
+                        *address,
+                        bytes as u128 * relay.uptime_sla_multiplier as u128 / 100,
+                    ))
+                })
+                .collect();
+            let total_weight: u128 = weights.iter().map(|(_, weight)| *weight).sum();
+            if total_weight == 0 {
+                self.reward_pool = self.reward_pool.saturating_add(emission);
+            } else {
+                let mut paid = 0u64;
+                for (index, (address, weight)) in weights.iter().enumerate() {
+                    let share = if index + 1 == weights.len() {
+                        emission - paid
+                    } else {
+                        (emission as u128 * *weight)
+                            .checked_div(total_weight)
+                            .unwrap_or(0) as u64
+                    };
+                    paid = paid.saturating_add(share);
+                    if let Some(account) = self.accounts.get_mut(address) {
+                        account.balance = account.balance.saturating_add(share);
+                    }
+                }
+            }
+        }
+        self.last_epoch_minted = current_epoch;
+        self.epoch_burn = 0;
+        self.epoch_verified_bytes.clear();
+        self.epoch_index = current_epoch;
+        self.epoch_bytes = 0;
+        Ok(emission)
+    }
+
+    /// Pay the block's priority fees to the proposer.
+    ///
+    /// The base fee is burned in [`State::apply_tx`]; only the tip reaches the
+    /// proposer. Epoch emission is handled by [`State::begin_block`].
     pub fn credit_block_rewards(
         &mut self,
         proposer: &Address,
-        height: u64,
+        _height: u64,
     ) -> Result<u64, ChainError> {
-        let remaining = MAX_SUPPLY.saturating_sub(self.total_supply);
-        let reward = emission_at(height, self.demand_bytes(height)).min(remaining);
-        let relay_share = reward * RELAY_REWARD_SHARE_PCT / 100;
-        let proposer_share = reward - relay_share;
         let fees = self.fee_pool;
         self.fee_pool = 0;
-        self.total_supply = self.total_supply.saturating_add(reward);
-        self.reward_pool = self.reward_pool.saturating_add(relay_share);
-
-        let account = self
-            .accounts
-            .get_mut(proposer)
-            .ok_or(ChainError::NotAValidator)?;
-        account.balance = account
-            .balance
-            .checked_add(proposer_share)
-            .and_then(|b| b.checked_add(fees))
-            .ok_or(ChainError::Overflow)?;
-        Ok(reward)
+        if fees > 0 {
+            let account = self
+                .accounts
+                .get_mut(proposer)
+                .ok_or(ChainError::NotAValidator)?;
+            account.balance = account
+                .balance
+                .checked_add(fees)
+                .ok_or(ChainError::Overflow)?;
+        }
+        Ok(0)
     }
 
     /// Total tokens held by `address` (balance + stake + unbonding).
@@ -644,4 +1137,25 @@ impl State {
             })
             .unwrap_or(0)
     }
+}
+
+/// Deterministic channel identifier. The client can compute the same value from
+/// its own nonce, so it knows the channel id before it opens the tunnel.
+pub fn channel_id(
+    client: Address,
+    relay: Address,
+    nonce: u64,
+    region: Region,
+    deposit: u64,
+) -> [u8; 32] {
+    hash_parts(
+        "nocturne/channel",
+        &[
+            client.as_bytes(),
+            relay.as_bytes(),
+            &nonce.to_le_bytes(),
+            &[region.code()],
+            &deposit.to_le_bytes(),
+        ],
+    )
 }

@@ -4,18 +4,19 @@
 //! submitting a signed transaction, a signed vote and a signed block; the node
 //! never signs anything on behalf of a remote caller.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::header::{self, HeaderMap};
+use axum::http::{Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nocturne_chain::{Chain, SignedTx, Tx, TxKind, Vote};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::state::AppState;
 
@@ -46,7 +47,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/tx", post(submit_tx))
         .route("/v1/vote", post(submit_vote))
         .route("/v1/block", post(submit_block))
-        .layer(CorsLayer::permissive())
+        .layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::predicate(|origin, _| {
+                    let Ok(origin) = std::str::from_utf8(origin.as_bytes()) else {
+                        return false;
+                    };
+                    origin.starts_with("http://localhost:")
+                        || origin.starts_with("http://127.0.0.1:")
+                        || origin == "tauri://localhost"
+                        || origin == "http://tauri.localhost"
+                        || origin == "https://tauri.localhost"
+                }))
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ORIGIN]),
+        )
         .with_state(state)
 }
 
@@ -54,7 +69,11 @@ pub fn router(state: Arc<AppState>) -> Router {
 pub async fn serve(state: Arc<AppState>, addr: SocketAddr) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "rpc listening");
-    axum::serve(listener, router(state)).await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -70,15 +89,23 @@ struct StatusResponse {
     head_hash: String,
     state_root: String,
     total_supply: u64,
+    total_minted: u64,
+    total_burned: u64,
+    circulating_supply: u64,
+    mintable_headroom: u64,
     total_staked: u64,
     reward_pool: u64,
     burned: u64,
     validators: usize,
     relays: usize,
+    channels: usize,
     next_proposer: Option<String>,
     mempool: usize,
     base_fee: u64,
     emission_pct: u64,
+    epoch: u64,
+    epoch_burn: u64,
+    epoch_emission: u64,
     epoch_bytes: u64,
     max_supply: u64,
 }
@@ -86,24 +113,38 @@ struct StatusResponse {
 async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse> {
     let chain = state.chain.read().await;
     let mempool = state.mempool.read().await.len();
+    let root = state
+        .state_root
+        .read()
+        .map(|root| *root)
+        .unwrap_or_else(|_| chain.state.state_root());
+    let epoch = nocturne_chain::epoch_of(chain.height());
+    let epoch_emission = nocturne_chain::epoch_emission(epoch, chain.state.epoch_burn);
     Ok(Json(StatusResponse {
         chain_id: chain.state.chain_id,
         height: chain.height(),
         finalized_height: chain.finalized_height,
         head_hash: hex::encode(chain.head().hash()),
-        state_root: hex::encode(chain.state.state_root()),
+        state_root: hex::encode(root),
         total_supply: chain.state.total_supply,
+        total_minted: chain.state.total_minted(),
+        total_burned: chain.state.total_burned(),
+        circulating_supply: chain.state.circulating_supply(),
+        mintable_headroom: chain.state.mintable_headroom(),
         total_staked: chain.state.total_staked,
         reward_pool: chain.state.reward_pool,
         burned: chain.state.burned,
         validators: chain.state.validators().len(),
         relays: chain.state.relays.len(),
+        channels: chain.state.channels.len(),
         next_proposer: chain.next_proposer().map(|a| a.to_string()),
         mempool,
         base_fee: chain.state.base_fee,
-        emission_pct: nocturne_chain::params::emission_pct(
-            chain.state.demand_bytes(chain.height()),
-        ),
+        emission_pct: (epoch_emission as u128 * 100
+            / nocturne_chain::params::EPOCH_EMISSION_BASE as u128) as u64,
+        epoch,
+        epoch_burn: chain.state.epoch_burn,
+        epoch_emission,
         epoch_bytes: chain.state.demand_bytes(chain.height()),
         max_supply: nocturne_chain::params::MAX_SUPPLY,
     }))
@@ -130,16 +171,32 @@ struct DeriveResponse {
 
 /// Turn a passphrase into an address. No account is stored; the same phrase
 /// always produces the same keys, so there is nothing to keep on a server.
-async fn derive_identity(Json(req): Json<DeriveRequest>) -> ApiResult<DeriveResponse> {
-    let identity = nocturne_crypto::identity_from_phrase(&req.phrase, &req.account)
-        .map_err(|e| bad_request(e.to_string()))?;
-    let static_key = nocturne_crypto::static_key_from_phrase(&req.phrase, &req.account)
-        .map_err(|e| bad_request(e.to_string()))?;
+async fn derive_identity(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<DeriveRequest>,
+) -> ApiResult<DeriveResponse> {
+    authorize(&state, &headers)?;
+    rate_limit(&state, addr.ip())?;
+    let account = req.account;
+    let phrase = req.phrase;
+    let derive_account = account.clone();
+    let (identity, static_key) = tokio::task::spawn_blocking(move || {
+        let identity = nocturne_crypto::identity_from_phrase(&phrase, &derive_account)
+            .map_err(|e| e.to_string())?;
+        let static_key = nocturne_crypto::static_key_from_phrase(&phrase, &derive_account)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((identity, static_key))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(bad_request)?;
     Ok(Json(DeriveResponse {
         address: identity.address().to_string(),
         public_key: hex::encode(identity.public_key()),
         static_public: hex::encode(static_key.public_key()),
-        account: req.account,
+        account,
     }))
 }
 
@@ -285,11 +342,12 @@ struct MarketResponse {
 async fn market(State(state): State<Arc<AppState>>) -> ApiResult<MarketResponse> {
     let chain = state.chain.read().await;
     let market = &chain.state.market;
-    let utilisation_pct = if market.supply_mb == 0 {
-        0
-    } else {
-        (market.demand_mb.min(market.supply_mb) * 100) / market.supply_mb
-    };
+    let utilisation_pct = market
+        .demand_mb
+        .min(market.supply_mb)
+        .saturating_mul(100)
+        .checked_div(market.supply_mb)
+        .unwrap_or(0);
     Ok(Json(MarketResponse {
         clearing_price_per_mb: market.clearing_price_per_mb,
         floor_price_per_mb: nocturne_chain::params::MARKET_FLOOR_PRICE,
@@ -326,17 +384,68 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 
 async fn unlock(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<UnlockRequest>,
 ) -> ApiResult<UnlockResponse> {
-    let (token, session) = state
-        .sessions
-        .unlock(&request.phrase, &request.account)
-        .map_err(bad_request)?;
+    authorize(&state, &headers)?;
+    rate_limit(&state, addr.ip())?;
+    let phrase = request.phrase;
+    let account = request.account;
+    let state = state.clone();
+    let (token, session) =
+        tokio::task::spawn_blocking(move || state.sessions.unlock(&phrase, &account))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(bad_request)?;
     Ok(Json(UnlockResponse {
         token,
         address: session.address,
         expires_at: session.expires_at,
     }))
+}
+
+/// Check the optional node-wide bearer token on mutating routes.
+fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+    let Some(expected) = &state.rpc_token else {
+        return Ok(());
+    };
+    let supplied = bearer(headers).or_else(|| {
+        headers
+            .get("x-nocturne-token")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    });
+    match supplied {
+        Some(token) if constant_time_eq(token.as_bytes(), expected.as_bytes()) => Ok(()),
+        _ => Err((
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid RPC token".into(),
+        )),
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Five expensive calls per minute per address.
+fn rate_limit(state: &AppState, ip: IpAddr) -> Result<(), (StatusCode, String)> {
+    if state.rate.allow(ip, 5, Duration::from_secs(60)) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many attempts; try again in a minute".into(),
+        ))
+    }
 }
 
 async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
@@ -351,7 +460,9 @@ async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiR
 async fn lock(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
     let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
     let revoked = state.sessions.revoke(&token);
-    Ok(Json(json!({ "status": if revoked { "locked" } else { "unknown" } })))
+    Ok(Json(
+        json!({ "status": if revoked { "locked" } else { "unknown" } }),
+    ))
 }
 
 /// Sign `kind` with the session identity and hand it to the mempool.
@@ -360,6 +471,7 @@ async fn submit_as_session(
     headers: &HeaderMap,
     kind: TxKind,
 ) -> ApiResult<Value> {
+    authorize(&state, headers)?;
     let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
     let identity = state
         .sessions
@@ -447,8 +559,10 @@ async fn mempool(State(state): State<Arc<AppState>>) -> ApiResult<usize> {
 
 async fn submit_tx(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(tx): Json<SignedTx>,
 ) -> ApiResult<Value> {
+    authorize(&state, &headers)?;
     let chain = state.chain.read().await;
     chain
         .validate_tx(&tx)
@@ -464,8 +578,10 @@ async fn submit_tx(
 
 async fn submit_vote(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(vote): Json<Vote>,
 ) -> ApiResult<Value> {
+    authorize(&state, &headers)?;
     let mut chain = state.chain.write().await;
     match chain.add_vote(vote) {
         Ok(()) => Ok(Json(json!({
@@ -478,8 +594,10 @@ async fn submit_vote(
 
 async fn submit_block(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(block): Json<nocturne_chain::Block>,
 ) -> ApiResult<Value> {
+    authorize(&state, &headers)?;
     let mut chain = state.chain.write().await;
     let height = block.header.height;
     match chain.apply_block(&block) {

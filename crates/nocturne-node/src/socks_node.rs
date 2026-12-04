@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use nocturne_crypto::{Identity, StaticKey};
-use nocturne_tunnel::{serve_http, serve_socks, ClientConfig};
+use nocturne_tunnel::{serve_http, serve_socks, ChannelConfig, ClientConfig};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 /// Run the local proxy.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub async fn run(
     listen: SocketAddr,
     relay_addr: SocketAddr,
@@ -28,11 +28,14 @@ pub async fn run(
         relay_static,
         identity,
         static_key,
+        None,
+        None,
     )
     .await
 }
 
 /// Run the front end with an optional HTTP proxy listener beside the SOCKS one.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_with_http(
     listen: SocketAddr,
     http_listen: Option<SocketAddr>,
@@ -41,6 +44,8 @@ pub async fn run_with_http(
     relay_static: [u8; 32],
     identity: Identity,
     static_key: StaticKey,
+    price_per_mb: Option<u64>,
+    channel: Option<ChannelConfig>,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(%listen, relay = %relay_addr, "socks5 front end listening");
@@ -55,6 +60,8 @@ pub async fn run_with_http(
             relay_addr,
             handshake_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            relay_price_per_mb: price_per_mb,
+            channel,
         });
         let (http_tx, mut http_rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);
         tokio::spawn(async move {
@@ -80,6 +87,8 @@ pub async fn run_with_http(
         relay_addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        relay_price_per_mb: price_per_mb,
+        channel,
     });
 
     let (tx, mut rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);

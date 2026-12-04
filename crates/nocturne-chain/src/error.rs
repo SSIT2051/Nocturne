@@ -69,4 +69,26 @@ pub enum ChainError {
     BadBid,
     #[error("value overflow")]
     Overflow,
+    #[error("fee is below the base fee: required {required}, got {actual}")]
+    FeeTooLow { required: u64, actual: u64 },
+    #[error("escrow channel does not exist")]
+    UnknownChannel,
+    #[error("escrow channel is closed")]
+    ChannelClosed,
+    #[error("escrow channel has expired")]
+    ChannelExpired,
+    #[error("escrow channel is still live")]
+    ChannelNotExpired,
+    #[error("only the channel relay may settle")]
+    NotChannelRelay,
+    #[error("escrow channel is not well formed")]
+    BadChannel,
+    #[error("voucher is invalid: {0}")]
+    BadVoucher(String),
+    #[error("relay has already been slashed")]
+    RelaySlashed,
+    #[error("fraud proof is invalid: {0}")]
+    BadFraudProof(String),
+    #[error("relay region does not match the channel")]
+    RegionMismatch,
 }

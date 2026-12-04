@@ -29,6 +29,9 @@ pub use block::{genesis, Block, BlockHeader, GenesisAccount};
 pub use consensus::{select_proposer, Chain, Vote};
 pub use error::ChainError;
 pub use nocturne_tunnel::Receipt;
-pub use params::{block_reward, epoch_of, CHAIN_ID, MAX_SUPPLY, UNITS_PER_TOKEN};
-pub use state::{Account, RelayInfo, State};
-pub use tx::{SignedTx, Tx, TxKind};
+pub use params::{
+    block_reward, epoch_emission, epoch_emission_cap, epoch_of, Region, CHAIN_ID, EPOCH_BLOCKS,
+    MAX_SUPPLY, MIN_RELAY_STAKE, PREMIUM_RELAY_STAKE, UNITS_PER_TOKEN,
+};
+pub use state::{channel_id, Account, EscrowChannel, RelayInfo, State};
+pub use tx::{FraudProof, SignedTx, Tx, TxKind};

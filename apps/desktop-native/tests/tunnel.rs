@@ -15,7 +15,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
-const PHRASE: &str = "amber anchor aspen atlas aurora basalt beacon birch bramble breeze canyon cedar";
+const PHRASE: &str =
+    "amber anchor aspen atlas aurora basalt beacon birch bramble breeze canyon cedar";
 
 async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -54,19 +55,17 @@ async fn body(engine: &mut Engine) {
     let static_key = StaticKey::generate();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay_addr = listener.local_addr().unwrap();
-    let (tx, _rx) = mpsc::channel(4);
+    let (tx, _rx) = mpsc::channel::<nocturne_tunnel::Settlement>(4);
     tokio::spawn(serve_relay(
         listener,
-        Arc::new(RelayConfig {
-            identity: identity.clone(),
-            static_key: static_key.clone(),
-            price_per_mb: 1_000,
-            epoch: 0,
+        Arc::new({
+            let mut cfg = RelayConfig::new(identity.clone(), static_key.clone(), 1_000);
             // the test's destination is on loopback
-            allow_private_targets: true,
-            max_session_bytes: 0,
-            connect_timeout: Duration::from_secs(5),
-            receipt_timeout: Duration::from_secs(5),
+            cfg.allow_private_targets = true;
+            cfg.allowed_ports = None;
+            cfg.connect_timeout = Duration::from_secs(5);
+            cfg.receipt_timeout = Duration::from_secs(5);
+            cfg
         }),
         Arc::new(RelayStats::default()),
         tx,

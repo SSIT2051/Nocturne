@@ -5,13 +5,25 @@ export type Status = {
   head_hash: string;
   state_root: string;
   total_supply: number;
+  total_minted?: number;
+  total_burned?: number;
+  circulating_supply?: number;
+  mintable_headroom?: number;
   total_staked: number;
   reward_pool: number;
   burned: number;
   validators: number;
   relays: number;
+  channels?: number;
   next_proposer: string | null;
   mempool: number;
+  base_fee?: number;
+  emission_pct?: number;
+  epoch?: number;
+  epoch_burn?: number;
+  epoch_emission?: number;
+  epoch_bytes?: number;
+  max_supply?: number;
 };
 
 export type Relay = {

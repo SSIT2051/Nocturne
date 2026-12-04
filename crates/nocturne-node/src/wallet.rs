@@ -90,6 +90,21 @@ pub async fn print_balance(rpc: &str, address: &Address) -> Result<()> {
     Ok(())
 }
 
+/// Current base fee, or zero when the node is unreachable.
+pub async fn fetch_base_fee(rpc: &str) -> u64 {
+    let url = format!("{}/v1/status", rpc.trim_end_matches('/'));
+    match reqwest::get(&url).await {
+        Ok(response) => match response.json::<Value>().await {
+            Ok(value) => value
+                .get("base_fee")
+                .and_then(|fee| fee.as_u64())
+                .unwrap_or(0),
+            Err(_) => 0,
+        },
+        Err(_) => 0,
+    }
+}
+
 /// Build, sign and submit a transaction.
 pub async fn send(
     rpc: &str,
@@ -98,6 +113,7 @@ pub async fn send(
     fee: u64,
     nonce: Option<u64>,
 ) -> Result<SignedTx> {
+    let fee = fee.max(fetch_base_fee(rpc).await);
     let nonce = match nonce {
         Some(nonce) => nonce,
         None => {

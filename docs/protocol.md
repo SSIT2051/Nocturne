@@ -72,6 +72,8 @@ ciphertext. Inside the ciphertext is a type byte and a payload:
 | `Connect` | target host and port, request id |
 | `Data` | request id, bytes |
 | `Close` | request id, reason |
+| `Voucher` | cumulative payment voucher for an escrow channel |
+| `VoucherAck` | relay acknowledgement of a voucher |
 | `Receipt` | signed receipt |
 
 The relay maps request ids to sockets. It refuses destinations in loopback,
@@ -100,19 +102,67 @@ invalidating the relay's signature.
 both sides. A receipt that does not verify, that names a different relay, or
 that claims a different epoch is rejected.
 
-## Claims
+## Claims (Tier 1)
 
 A claim is a transaction carrying a receipt. Validation, in order:
 
 1. Both signatures verify against the embedded public keys.
 2. `relay_pubkey` derives the relay address in the receipt.
-3. The relay is registered and meets the minimum stake.
-4. The receipt epoch equals the current epoch.
+3. The relay is registered and meets its region's minimum stake.
+4. The receipt epoch is the current or previous epoch.
 5. `amount` is within the per-epoch cap for that relay.
 6. The receipt id has not been claimed before.
 
 Payment comes from the reward pool, not from the client's balance, so a client
-cannot be drained by a forged receipt and a relay cannot mint tokens.
+cannot be drained by a forged receipt and a relay cannot mint tokens. A relay
+that has unstaked below its region minimum cannot claim.
+
+## Payment vouchers and escrow channels (Tier 2)
+
+A premium session is paid through a channel. The client opens the channel with
+`OpenChannel { relay, region, deposit, duration_epochs }`. The channel id is
+`BLAKE3("nocturne/channel" || client || relay || nonce || region || deposit)`,
+so it is known before the transaction lands.
+
+A `PaymentVoucher` commits to:
+
+```
+version, channel_id, session_id, epoch, seq,
+bytes_up, bytes_down, amount,
+client, relay, client_pubkey, client_sig
+```
+
+The client signs it. `amount = ceil((bytes_up + bytes_down) / 1 MiB) *
+price_per_mb`, using the relay's advertised price. The client, not the relay,
+decides the counters, so a relay cannot inflate a voucher. The relay replies
+with a `VoucherAck` over the same channel and sequence. Two different
+acknowledgements for one sequence are an equivocation proof.
+
+`SettleChannel { channel_id, voucher }` is submitted by the relay. It checks the
+voucher signature, channel ownership, relay stake, price, sequence, amount,
+epoch and the per-epoch cap, then splits the delta:
+
+* 85% to the relay,
+* 10% burned,
+* 5% to the reward pool.
+
+`CloseChannel` refunds `deposit - settled` to the client once the channel has
+expired (or at any time if the relay submits it). `SlashRelay { proof }` accepts
+two conflicting acknowledgements, slashes 50% of the relay's stake, burns half
+of the slash, pays the other half to the whistleblower, removes the relay and
+closes its channels.
+
+Self-dealing is negative-sum by construction: a relay that pays itself loses
+15% of every settlement.
+
+## Regions
+
+`Region` is `Global`, `SG` or `EU`. `RegisterRelay` carries it. `Global` relays
+require 2,500 NOCT stake; `SG` and `EU` require 5,000 NOCT. A client that opens
+an `SG` or `EU` channel can only target a relay advertising that region.
+`RecordProbe { relay, region, rtt_ms, epoch }` is submitted by a validator; a
+relay whose measured round trip is above 250 ms gets an uptime multiplier of
+zero for that epoch and earns no epoch emission.
 
 ## Transactions
 
@@ -131,11 +181,36 @@ Transaction kinds:
 | `Transfer` | move balance |
 | `Stake` | lock funds, gain voting weight |
 | `Unstake` | begin unbonding, funds return after 100 blocks |
-| `RegisterRelay` | publish endpoint, price, capacity and pinning keys |
-| `ClaimReceipt` | pay a countersigned receipt from the reward pool |
+| `RegisterRelay` | publish endpoint, price, capacity, region and pinning keys |
+| `ClaimRelay` | pay a countersigned receipt from the reward pool |
+| `Boost` | lock tokens behind a relay for selection weight |
+| `Bid` | escrow a bandwidth reservation at a price ceiling |
+| `OpenChannel` | fund a Tier-2 escrow channel |
+| `SettleChannel` | settle a cumulative payment voucher |
+| `CloseChannel` | refund the unspent channel deposit |
+| `SlashRelay` | prove relay equivocation and slash its stake |
+| `RecordProbe` | validator geo/latency attestation |
 
 `RegisterRelay` requires `identity_key` to derive the sender address. A relay
 therefore cannot advertise a key it does not control.
+
+## Emission and fees
+
+There is no per-block reward. At the first block of an epoch the chain mints
+
+```
+E_t = min(cap(t), 25 NOCT + 1.25 * burned_{t-1})
+```
+
+and distributes it to relays that carried verified paid bytes in the previous
+epoch, weighted by bytes and uptime. If nobody qualifies it goes to the reward
+pool. `cap(t)` halves every 365 epochs from 500 NOCT. The hard cap applies to
+circulating supply, `total_minted - total_burned`.
+
+Every transaction pays at least the current `base_fee`. The base fee is burned;
+only the priority fee above it reaches the proposer. The base fee rises when the
+previous block was more than 50% full and falls otherwise. This makes heavy use
+deflationary instead of handing all fee revenue to the proposer.
 
 ## Blocks and consensus
 

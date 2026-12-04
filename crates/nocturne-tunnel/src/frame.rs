@@ -34,6 +34,10 @@ pub enum TunnelFrame {
         #[serde(with = "nocturne_crypto::serde64")]
         signature: [u8; 64],
     },
+    /// A cumulative, client-signed payment voucher for an escrow channel.
+    Voucher(Box<nocturne_crypto::PaymentVoucher>),
+    /// The relay's acknowledgement of a voucher.
+    VoucherAck(Box<nocturne_crypto::VoucherAck>),
 }
 
 /// A framed secure stream.

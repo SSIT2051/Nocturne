@@ -185,6 +185,7 @@ impl Chain {
         next.settle_unbonding(height);
         next.settle_boosts(height);
         next.settle_bids(height);
+        next.begin_block(height)?;
         for tx in &txs {
             next.apply_tx(tx)?;
         }
@@ -270,6 +271,7 @@ impl Chain {
         next.settle_unbonding(block.header.height);
         next.settle_boosts(block.header.height);
         next.settle_bids(block.header.height);
+        next.begin_block(block.header.height)?;
         for tx in &block.txs {
             next.apply_tx(tx)?;
         }

@@ -1,16 +1,74 @@
 //! Chain wide constants and the emission schedule.
 
+use serde::{Deserialize, Serialize};
+
 /// Chain identifier, mixed into every transaction signature so a transaction
 /// signed for one network cannot be replayed on another.
 pub const CHAIN_ID: u32 = 0x4E4F_4354; // "NOCT"
+
+/// Geographic tier of a relay. Premium regions cost more stake and are the
+/// only ones a client can buy with an escrow channel.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Region {
+    /// Community relay, free traffic, no escrow required.
+    #[default]
+    Global,
+    /// Premium Singapore exit.
+    SG,
+    /// Premium European exit.
+    EU,
+}
+
+impl Region {
+    /// Minimum stake required for a relay in this region.
+    pub fn min_relay_stake(self) -> u64 {
+        match self {
+            Region::Global => MIN_RELAY_STAKE,
+            Region::SG | Region::EU => PREMIUM_RELAY_STAKE,
+        }
+    }
+
+    /// Whether the region is a paid Tier-2 region.
+    pub fn is_premium(self) -> bool {
+        !matches!(self, Region::Global)
+    }
+
+    /// Stable one-byte code used in channel ids.
+    pub fn code(self) -> u8 {
+        match self {
+            Region::Global => 0,
+            Region::SG => 1,
+            Region::EU => 2,
+        }
+    }
+
+    /// Human readable label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Region::Global => "global",
+            Region::SG => "SG",
+            Region::EU => "EU",
+        }
+    }
+
+    /// Parse a CLI value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "global" | "community" | "" => Some(Region::Global),
+            "sg" | "singapore" => Some(Region::SG),
+            "eu" | "europe" => Some(Region::EU),
+            _ => None,
+        }
+    }
+}
 
 /// Decimal places in one token.
 pub const DECIMALS: u32 = 8;
 /// Smallest unit in one whole token.
 pub const UNITS_PER_TOKEN: u64 = 100_000_000;
 
-/// Hard supply cap: 21,000,000 NOCT.
-pub const MAX_SUPPLY: u64 = 21_000_000 * UNITS_PER_TOKEN;
+/// Hard supply cap: 100,000,000 NOCT.
+pub const MAX_SUPPLY: u64 = 100_000_000 * UNITS_PER_TOKEN;
 /// Reward for the first block, halving every [`HALVING_INTERVAL`] blocks.
 pub const INITIAL_BLOCK_REWARD: u64 = 50 * UNITS_PER_TOKEN;
 /// Blocks between reward halvings.
@@ -20,7 +78,7 @@ pub const HALVING_INTERVAL: u64 = 210_000;
 pub const RELAY_REWARD_SHARE_PCT: u64 = 20;
 
 /// Intended seconds between blocks on a public network.
-pub const TARGET_BLOCK_TIME_SECS: u64 = 12;
+pub const TARGET_BLOCK_TIME_SECS: u64 = 120;
 
 /// Bytes a healthy epoch should carry, used to scale emission to demand.
 /// 1 TiB per epoch (~1 GB per minute) is the target the schedule is tuned for.
@@ -35,13 +93,15 @@ pub const BASE_FEE_TRIGGER_PCT: u64 = 50;
 /// Base fee growth per congested block, in eighths.
 pub const BASE_FEE_STEP_EIGHTHS: u64 = 8;
 
-/// Blocks per reward epoch (used to bound receipt claims).
-pub const EPOCH_BLOCKS: u64 = 7_200;
+/// Blocks per reward epoch (used to bound receipt claims and emission).
+pub const EPOCH_BLOCKS: u64 = 720;
 
 /// Minimum stake for an account to propose and vote.
 pub const MIN_VALIDATOR_STAKE: u64 = 10_000 * UNITS_PER_TOKEN;
-/// Minimum stake for an account to operate a relay.
-pub const MIN_RELAY_STAKE: u64 = 1_000 * UNITS_PER_TOKEN;
+/// Minimum stake for an account to operate a community relay.
+pub const MIN_RELAY_STAKE: u64 = 2_500 * UNITS_PER_TOKEN;
+/// Minimum stake for a premium, region-tagged relay.
+pub const PREMIUM_RELAY_STAKE: u64 = 5_000 * UNITS_PER_TOKEN;
 /// Blocks an unstake stays locked before funds return.
 pub const UNBONDING_BLOCKS: u64 = 100;
 
@@ -61,7 +121,7 @@ pub const MAX_CLAIM_PER_EPOCH: u64 = 1_000 * UNITS_PER_TOKEN;
 /// Blocks a boost stays locked before its escrow returns.
 pub const BOOST_LOCK_BLOCKS: u64 = EPOCH_BLOCKS;
 /// Boost, in tokens, that buys a 100% selection weight uplift on a relay.
-pub const BOOST_UNIT: u64 = MIN_RELAY_STAKE;
+pub const BOOST_UNIT: u64 = 1_000 * UNITS_PER_TOKEN;
 /// Highest selection weight multiplier a relay can reach, in percent.
 pub const BOOST_MAX_PCT: u64 = 400;
 /// Share of the boosted uplift that goes to the boosters rather than the relay.
@@ -90,7 +150,6 @@ pub fn relay_epoch_capacity_bytes(capacity_mbps: u32) -> u64 {
     (capacity_mbps as u64)
         .saturating_mul(seconds)
         .saturating_mul(125_000)
-        / 8
 }
 
 /// Emission multiplier for an epoch that carried `epoch_bytes`, as a percent.
@@ -135,6 +194,45 @@ pub fn epoch_of(height: u64) -> u64 {
     height / EPOCH_BLOCKS
 }
 
+// ---- Burn-and-mint epoch emission -----------------------------------------
+
+/// Baseline emission for epoch zero, halving every [`EPOCH_HALVING_EPOCHS`].
+pub const EPOCH_EMISSION_BASE: u64 = 500 * UNITS_PER_TOKEN;
+/// Bootstrap floor so early premium relays earn before demand arrives.
+pub const EPOCH_EMISSION_MIN: u64 = 25 * UNITS_PER_TOKEN;
+/// Every 1.00 NOCT of verified burn unlocks this percentage in emission.
+pub const EPOCH_EMISSION_ALPHA_PCT: u64 = 125;
+/// Epochs between emission halvings.
+pub const EPOCH_HALVING_EPOCHS: u64 = 365;
+/// Share of a Tier-2 settlement paid to the relay, in percent.
+pub const PREMIUM_RELAY_SHARE_PCT: u64 = 85;
+/// Share of a Tier-2 settlement permanently burned, in percent.
+pub const PREMIUM_BURN_PCT: u64 = 10;
+/// Share of a Tier-2 settlement routed to the reward pool, in percent.
+pub const PREMIUM_POOL_PCT: u64 = 5;
+/// Share of a slashed relay stake burned, in percent (the rest goes to the
+/// whistleblower).
+pub const RELAY_SLASH_BURN_PCT: u64 = 50;
+/// Longest escrow channel a client may open, in epochs.
+pub const MAX_CHANNEL_EPOCHS: u64 = 365;
+
+/// Decaying ceiling for epoch `epoch`.
+pub fn epoch_emission_cap(epoch: u64) -> u64 {
+    let halvings = epoch / EPOCH_HALVING_EPOCHS;
+    if halvings >= 64 {
+        0
+    } else {
+        EPOCH_EMISSION_BASE >> halvings
+    }
+}
+
+/// Emission for `epoch`, indexed by the verified burn of the previous epoch.
+pub fn epoch_emission(epoch: u64, previous_burn: u64) -> u64 {
+    let cap = epoch_emission_cap(epoch);
+    let dynamic = (previous_burn as u128 * EPOCH_EMISSION_ALPHA_PCT as u128 / 100) as u64;
+    EPOCH_EMISSION_MIN.saturating_add(dynamic).min(cap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,14 +247,23 @@ mod tests {
     }
 
     #[test]
-    fn emission_never_exceeds_the_cap() {
-        let mut total: u128 = 0;
-        for h in 0..(HALVING_INTERVAL * 64) {
-            total += block_reward(h) as u128;
-        }
-        assert!(total <= MAX_SUPPLY as u128);
-        // The schedule should come reasonably close to the cap.
-        assert!(total > (MAX_SUPPLY as u128) * 99 / 100);
+    fn epoch_emission_halves_and_is_bounded() {
+        assert_eq!(epoch_emission_cap(0), EPOCH_EMISSION_BASE);
+        assert_eq!(
+            epoch_emission_cap(EPOCH_HALVING_EPOCHS),
+            EPOCH_EMISSION_BASE / 2
+        );
+        assert_eq!(epoch_emission(0, 0), EPOCH_EMISSION_MIN);
+        assert!(epoch_emission(0, u64::MAX) <= EPOCH_EMISSION_BASE);
+        // A burn equal to the cap unlocks 1.25x, clipped at the cap.
+        assert_eq!(epoch_emission(0, EPOCH_EMISSION_BASE), EPOCH_EMISSION_BASE);
+    }
+
+    #[test]
+    fn capacity_is_not_off_by_eight() {
+        // 1 Mbps for one 24h epoch is 10.8 GB.
+        let bytes = relay_epoch_capacity_bytes(1);
+        assert_eq!(bytes, 86_400 * 125_000);
     }
 
     #[test]

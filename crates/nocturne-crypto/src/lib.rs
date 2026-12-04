@@ -25,6 +25,7 @@ pub mod kdf;
 pub mod phrase;
 pub mod receipt;
 pub mod serde64;
+pub mod voucher;
 
 pub use address::{Address, ADDRESS_LEN};
 pub use aead::{Nonce, KEY_LEN, NONCE_LEN, TAG_LEN};
@@ -32,6 +33,7 @@ pub use hash::{hash, hash_domain, merkle_root, Hash};
 pub use identity::{Identity, PublicKey, StaticKey, StaticPublicKey};
 pub use phrase::{identity_from_phrase, seed_from_phrase, static_key_from_phrase, PhraseError};
 pub use receipt::Receipt;
+pub use voucher::{expected_amount, PaymentVoucher, VoucherAck, VOUCHER_VERSION};
 
 /// Re-exported for callers that need the raw signature type.
 pub use ed25519_dalek::Signature;

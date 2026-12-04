@@ -32,6 +32,14 @@ pub struct FrameCodec {
     max_payload: usize,
 }
 
+impl Drop for FrameCodec {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.send_key.zeroize();
+        self.recv_key.zeroize();
+    }
+}
+
 impl FrameCodec {
     /// Create a codec from the two directional keys.
     pub fn new(send_key: [u8; 32], recv_key: [u8; 32]) -> Self {

@@ -112,6 +112,8 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStart
         relay_addr: relay,
         handshake_timeout: std::time::Duration::from_secs(12),
         receipt_timeout: std::time::Duration::from_secs(12),
+        relay_price_per_mb: None,
+        channel: None,
     });
     let stats = Arc::new(TunStats::default());
     let running = Arc::new(AtomicBool::new(true));
@@ -137,7 +139,7 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStart
                 Err(_) => return,
             };
             started_flag.store(true, Ordering::SeqCst);
-            let (receipts, _sink) = mpsc::channel(64);
+            let (receipts, _sink) = mpsc::channel::<nocturne_crypto::Receipt>(64);
             tokio::select! {
                 result = serve_socks(listener, task_config, receipts) => {
                     if let Err(error) = result {
@@ -343,7 +345,9 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelay
                 .to_string()
             })
         })
-        .unwrap_or_else(|| "{\"address\":null,\"sessions\":0,\"bytes\":0,\"earned\":0}".to_string());
+        .unwrap_or_else(|| {
+            "{\"address\":null,\"sessions\":0,\"bytes\":0,\"earned\":0}".to_string()
+        });
 
     env.new_string(payload)
         .map(|text| text.into_raw())
