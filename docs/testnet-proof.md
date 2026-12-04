@@ -40,7 +40,7 @@ public key. The two public nodes learned the third node through the seed.
 
 ## Sustained run
 
-The same three processes were still running at 22:14 UTC: both public seeds
+The same three processes were still running at 22:07 UTC: both public seeds
 reported `height=961 finalized_height=960`, `validators=3`, `peers=2` and three
 signed peer records. No restart or manual intervention occurred between the
 observations.
