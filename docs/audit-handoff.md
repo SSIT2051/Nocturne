@@ -64,7 +64,7 @@ cargo audit                                        # no vulnerabilities
 ```
 
 CI also builds the Tauri AppImage, smoke-tests it headless, builds the native
-Android APK with `arm64-v8a` and `x86_64`, and boots it on an API 34 x86_64
+Android APK with `arm64-v8a` and `x86_64`, and boots it on an API 30 AOSP x86_64
 emulator. The tag build publishes checksums, GitHub build-provenance
 attestations and keyless Sigstore bundles.
 

@@ -54,7 +54,7 @@ cargo audit
 
 The CI workflow `.github/workflows/build.yml` additionally builds the Tauri
 AppImage, smoke-tests it headless, builds the native Compose APK with
-`arm64-v8a` and `x86_64`, boots that APK on an API 34 x86_64 emulator, and
+`arm64-v8a` and `x86_64`, boots that APK on an API 30 AOSP x86_64 emulator, and
 publishes a tag release with `SHA256SUMS`, GitHub build-provenance attestations
 and keyless Sigstore bundles. `docs/operators.md` is the operator onboarding
 path.

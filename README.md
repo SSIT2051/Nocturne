@@ -382,7 +382,7 @@ gated by an independent audit. Specifically:
   it under Xvfb on Linux. `apps/android` is the native phone client and
   `apps/desktop` is the Tauri shell that still packages the web export. CI
   builds the AppImage, smoke-tests it headless, builds the native APK with both
-  ABIs and boots it on an API 34 emulator. See `docs/platforms.md`.
+  ABIs and boots it on an API 30 emulator. See `docs/platforms.md`.
 - On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
   nothing leaves the device unsealed. Apps fall back to TCP.
 
