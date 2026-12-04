@@ -38,6 +38,13 @@ independent Python Ed25519 implementation: the signature verified over the
 canonical URL, public key and sequence, and the `noct1` address matched the
 public key. The two public nodes learned the third node through the seed.
 
+## Sustained run
+
+The same three processes were still running at 21:54 UTC: the primary seed
+reported `height=577 finalized_height=577`, the secondary `height=579
+finalized_height=578`, `validators=3`, `peers=2`. No restart or manual
+intervention occurred between the two observations.
+
 ## What this proves
 
 - A release binary can run a multi-validator public testnet.
