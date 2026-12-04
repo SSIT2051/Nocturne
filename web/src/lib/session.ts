@@ -123,10 +123,14 @@ export function useEarnings(address: string | null, refreshMs = 4000) {
     }
     let cancelled = false;
     const load = async () => {
-      const next = await getJson<import("./types").Earnings>(
-        `/v1/earnings/${address}`,
-      );
-      if (!cancelled) setEarnings(next);
+      try {
+        const next = await getJson<import("./types").Earnings>(
+          `/v1/earnings/${address}`,
+        );
+        if (!cancelled) setEarnings(next);
+      } catch {
+        if (!cancelled) setEarnings(null);
+      }
     };
     load();
     const timer = setInterval(load, refreshMs);

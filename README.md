@@ -214,7 +214,7 @@ extension/           Manifest V3 browser extension
 apps/desktop/        Tauri 2 shell around the web export
 apps/desktop-native/ native Rust client for Linux, macOS and Windows (no webview)
 apps/android/        native Android client (Kotlin + Compose + VpnService)
-docs/                protocol, threat model, tokenomics
+docs/                protocol, threat model, tokenomics, upgrade spec
 
 ```
 
