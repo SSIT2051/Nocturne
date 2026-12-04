@@ -12,7 +12,7 @@ without another discovery phase.
 | Scope and threat model | Written: [`external-audit.md`](external-audit.md), [`threat-model.md`](threat-model.md) |
 | Self-review | Written: [`audit-report.md`](audit-report.md) |
 | Independent audit | **Not performed** |
-| Production deployment proof | Operator runbook and signed release artifacts; no third-party production deployment |
+| Production deployment proof | Operator runbook, signed release artifacts and a recorded three-validator public testnet; no mainnet deployment |
 | Mainnet gate | Closed until the independent audit completes |
 
 ## Revision under audit
@@ -22,7 +22,7 @@ input; do not audit a moving branch.
 
 ```bash
 git fetch --tags
-git checkout v0.1.1-rc2
+git checkout v0.1.1-rc3
 git rev-parse HEAD
 ```
 
@@ -57,7 +57,7 @@ The full list is in [`external-audit.md`](external-audit.md).
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --exclude nocturne-desktop   # 170 tests
+cargo test --workspace --exclude nocturne-desktop   # 174 tests
 cargo audit                                        # no vulnerabilities
 ./scripts/verify.sh                                # 36 live checks
 ./scripts/multinode.sh                             # consensus plus discovery
@@ -74,8 +74,11 @@ attestations and keyless Sigstore bundles.
 - `SHA256SUMS` and the Sigstore bundle for every artifact.
 - CI run URL with all jobs green.
 - `docs/audit-report.md`, `docs/threat-model.md`, `docs/external-audit.md`.
-- The three-process harness output, including the discovery assertion.
+- The three-process harness output, including the signed-record discovery
+  assertion.
+- The public testnet output and the independent Ed25519 record verification.
 - The Android emulator boot log and the resumed-activity assertion.
+- `scripts/physical-android-smoke.sh` output once real hardware is attached.
 
 ## Deliverables required from the firm
 

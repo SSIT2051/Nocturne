@@ -212,9 +212,18 @@ once. `/v1/blocks/from/:height` lets a lagging node catch up.
 
 `GET /v1/peers` returns the node's peer book plus the URL passed to
 `--advertise`. Every node polls its peers' `/v1/peers` every three seconds and
-merges new URLs, so one reachable seed is enough to join the network. The peer
-book normalizes trailing slashes, rejects non-HTTP URLs, drops duplicates,
+merges new records, so one reachable seed is enough to join the network. The
+peer book normalizes trailing slashes, rejects non-HTTP URLs, drops duplicates,
 never adds the node's own advertised URL and caps the set at 64 peers.
+
+Every advertised URL is a signed `PeerRecord`. It binds the URL to the node's
+Ed25519 public key, its derived `noct1` address, a monotonic sequence number and
+a signature over the canonical record. A receiving node verifies the signature
+and address binding before adding the URL, and ignores a record whose sequence
+is not newer than the one it already has. The legacy `peers` array is still
+returned for operators, but discovery only merges verified `records`. A
+malicious seed can withhold peers or advertise many identities it controls, but
+it cannot inject an unsigned URL or take over another node's record.
 
 A relay can forward a session to a second relay with `--upstream`. The entry
 relay authenticates the client, opens a client session to the exit relay and

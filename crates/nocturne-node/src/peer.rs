@@ -7,12 +7,16 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nocturne_crypto::identity::verify;
+use nocturne_crypto::{Address, Identity};
+use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_PEERS: usize = 64;
+const PEER_RECORD_DOMAIN: &[u8] = b"nocturne/peer-record/v1";
 
 /// The mutable peer set plus the URL this node advertises to others.
 ///
@@ -20,11 +24,23 @@ const MAX_PEERS: usize = 64;
 /// seed for `/v1/peers`, and every peer in the answer is merged into this book.
 pub struct PeerBook {
     peers: RwLock<Vec<String>>,
+    records: RwLock<HashMap<String, PeerRecord>>,
+    local: Option<PeerRecord>,
     advertise: Option<String>,
 }
 
 impl PeerBook {
+    #[cfg(test)]
     pub fn new(peers: Vec<String>, advertise: Option<String>) -> Self {
+        Self::with_identity(peers, advertise, None)
+    }
+
+    /// Build a book that signs its advertised URL with `identity`.
+    pub fn with_identity(
+        peers: Vec<String>,
+        advertise: Option<String>,
+        identity: Option<Identity>,
+    ) -> Self {
         let advertise = advertise.as_deref().and_then(normalize_peer);
         let mut book = Vec::new();
         for peer in peers {
@@ -35,8 +51,14 @@ impl PeerBook {
             }
         }
         book.truncate(MAX_PEERS);
+        let local = match (advertise.as_ref(), identity) {
+            (Some(url), Some(identity)) => Some(PeerRecord::sign(url, &identity)),
+            _ => None,
+        };
         Self {
             peers: RwLock::new(book),
+            records: RwLock::new(HashMap::new()),
+            local,
             advertise,
         }
     }
@@ -47,6 +69,7 @@ impl PeerBook {
     }
 
     /// Merge newly learned peers. Returns the number added.
+    #[cfg(test)]
     pub async fn add(&self, candidates: impl IntoIterator<Item = String>) -> usize {
         let mut peers = self.peers.write().await;
         let mut added = 0;
@@ -66,6 +89,47 @@ impl PeerBook {
         added
     }
 
+    /// Merge authenticated records. Returns `(added, rejected)`.
+    pub async fn add_records(
+        &self,
+        candidates: impl IntoIterator<Item = PeerRecord>,
+    ) -> (usize, usize) {
+        let mut peers = self.peers.write().await;
+        let mut records = self.records.write().await;
+        let mut added = 0;
+        let mut rejected = 0;
+        for candidate in candidates.into_iter().take(MAX_PEERS * 4) {
+            let Some(record) = candidate.verified() else {
+                rejected += 1;
+                continue;
+            };
+            let is_self = Some(&record.url) == self.advertise.as_ref()
+                || self
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.url == record.url);
+            if is_self {
+                continue;
+            }
+            if records
+                .get(&record.url)
+                .is_some_and(|known| known.sequence >= record.sequence)
+            {
+                continue;
+            }
+            if !peers.contains(&record.url) {
+                if peers.len() >= MAX_PEERS {
+                    rejected += 1;
+                    continue;
+                }
+                peers.push(record.url.clone());
+                added += 1;
+            }
+            records.insert(record.url.clone(), record);
+        }
+        (added, rejected)
+    }
+
     /// The discovery response: known peers plus this node's advertised URL.
     pub async fn advertised(&self) -> Vec<String> {
         let mut peers = self.snapshot().await;
@@ -77,8 +141,79 @@ impl PeerBook {
         peers
     }
 
+    /// Signed records for every peer, including this node's own record.
+    pub async fn records(&self) -> Vec<PeerRecord> {
+        let mut records: Vec<PeerRecord> = self.records.read().await.values().cloned().collect();
+        if let Some(local) = &self.local {
+            records.retain(|record| record.url != local.url);
+            records.push(local.clone());
+        }
+        records.sort_by(|a, b| a.url.cmp(&b.url));
+        records
+    }
+
     pub fn advertise(&self) -> Option<&str> {
         self.advertise.as_deref()
+    }
+}
+
+/// A peer URL bound to the Ed25519 identity that controls it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerRecord {
+    pub url: String,
+    /// Hex-encoded Ed25519 public key.
+    pub public_key: String,
+    /// On-chain address derived from `public_key`.
+    pub address: String,
+    /// Monotonic version; a higher value replaces an older record for the URL.
+    pub sequence: u64,
+    /// Hex-encoded signature over the canonical record bytes.
+    pub signature: String,
+}
+
+impl PeerRecord {
+    pub fn sign(url: &str, identity: &Identity) -> Self {
+        let sequence = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let public_key = identity.public_key();
+        let signature = identity.sign_bytes(&Self::message(url, &public_key, sequence));
+        Self {
+            url: url.to_string(),
+            public_key: hex::encode(public_key),
+            address: identity.address().to_string(),
+            sequence,
+            signature: hex::encode(signature),
+        }
+    }
+
+    /// Verify the signature, address binding and URL shape.
+    pub fn verified(self) -> Option<Self> {
+        let url = normalize_peer(&self.url)?;
+        let public_key: [u8; 32] = hex::decode(&self.public_key).ok()?.try_into().ok()?;
+        let expected = Address::from_public_key(&public_key);
+        if self.address.parse::<Address>().ok()? != expected {
+            return None;
+        }
+        let signature: [u8; 64] = hex::decode(&self.signature).ok()?.try_into().ok()?;
+        verify(
+            &public_key,
+            &Self::message(&url, &public_key, self.sequence),
+            &signature,
+        )
+        .ok()?;
+        Some(Self { url, ..self })
+    }
+
+    fn message(url: &str, public_key: &[u8; 32], sequence: u64) -> Vec<u8> {
+        let mut message = Vec::with_capacity(PEER_RECORD_DOMAIN.len() + 4 + url.len() + 32 + 8);
+        message.extend_from_slice(PEER_RECORD_DOMAIN);
+        message.extend_from_slice(&(url.len() as u32).to_be_bytes());
+        message.extend_from_slice(url.as_bytes());
+        message.extend_from_slice(public_key);
+        message.extend_from_slice(&sequence.to_be_bytes());
+        message
     }
 }
 
@@ -239,6 +374,70 @@ mod tests {
         );
         assert_eq!(book.snapshot().await, vec!["http://ok"]);
         assert_eq!(book.advertised().await, vec!["http://ok", "http://self"]);
+    }
+
+    #[tokio::test]
+    async fn signed_records_are_verified_and_merged() {
+        let identity = Identity::generate();
+        let record = PeerRecord::sign("http://signed", &identity);
+        assert!(record.clone().verified().is_some());
+        let book = PeerBook::new(Vec::new(), None);
+        assert_eq!(book.add_records(vec![record]).await, (1, 0));
+        assert_eq!(book.snapshot().await, vec!["http://signed"]);
+        assert_eq!(book.records().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tampered_or_unsigned_records_are_rejected() {
+        let identity = Identity::generate();
+        let mut record = PeerRecord::sign("http://signed", &identity);
+        record.url = "http://evil".into();
+        let book = PeerBook::new(Vec::new(), None);
+        assert_eq!(book.add_records(vec![record]).await, (0, 1));
+        assert!(book.snapshot().await.is_empty());
+
+        let mut record = PeerRecord::sign("http://signed", &identity);
+        record.signature = "00".repeat(64);
+        assert_eq!(book.add_records(vec![record]).await, (0, 1));
+        assert!(book.snapshot().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn older_records_do_not_replace_newer_ones() {
+        let identity = Identity::generate();
+        let mut older = PeerRecord::sign("http://signed", &identity);
+        older.sequence = 10;
+        older.signature = hex::encode(identity.sign_bytes(&PeerRecord::message(
+            &older.url,
+            &identity.public_key(),
+            older.sequence,
+        )));
+        let mut newer = older.clone();
+        newer.sequence = 11;
+        newer.signature = hex::encode(identity.sign_bytes(&PeerRecord::message(
+            &newer.url,
+            &identity.public_key(),
+            newer.sequence,
+        )));
+        let book = PeerBook::new(Vec::new(), None);
+        assert_eq!(book.add_records(vec![newer]).await, (1, 0));
+        assert_eq!(book.add_records(vec![older]).await, (0, 0));
+        assert_eq!(book.records().await[0].sequence, 11);
+    }
+
+    #[tokio::test]
+    async fn a_book_with_an_identity_advertises_its_own_record() {
+        let identity = Identity::generate();
+        let book = PeerBook::with_identity(
+            Vec::new(),
+            Some("http://self".into()),
+            Some(identity.clone()),
+        );
+        let records = book.records().await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].url, "http://self");
+        assert_eq!(records[0].address, identity.address().to_string());
+        assert!(records[0].clone().verified().is_some());
     }
 
     #[tokio::test]

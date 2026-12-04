@@ -53,6 +53,7 @@ incentive for exits. Nocturne tries a third position:
 | Node: HTTP RPC, proposer and voter loops, devnet orchestrator | Working |
 | Wallet CLI: balance, transfer, stake, register relay, claim | Working |
 | Web interface (Next.js, live RPC, real earnings view) | Working |
+| Public testnet (3 validators, signed peer discovery, finality) | Working, see `docs/testnet-proof.md` |
 | Browser extension (MV3, SOCKS5 switch) | Working, needs a local node |
 | Desktop shell (Tauri 2) | Code complete, needs Tauri system deps |
 | WASM crypto core | Builds for `wasm32-unknown-unknown` |
@@ -370,6 +371,8 @@ gated by an independent audit. Specifically:
   finalize in `scripts/multinode.sh` (also run by `verify.sh`). Peer health uses
   exponential backoff and latency tracking. Nodes discover peers through
   `/v1/peers`: seed a node with one reachable peer and it learns the rest.
+  Advertised peers are signed `PeerRecord`s that bind the URL to an Ed25519
+  identity, so a seed cannot inject an unsigned peer URL.
   Operator onboarding, TLS, systemd and the production checklist are in
   [`docs/operators.md`](docs/operators.md).
 - Relay claims, settlements and hosted desktop/mobile claims use the shared

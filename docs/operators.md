@@ -83,9 +83,10 @@ curl -fsS https://node1.example.net/v1/peers | jq
 ```
 
 `/v1/status` reports height, finality, validator count and peer count.
-`/v1/peers` returns the node's known peers plus its advertised URL. A new node
-seeded with one member should appear in that member's peer list within a few
-seconds and should learn the rest of the network from it.
+`/v1/peers` returns the node's known peers plus its advertised URL. The
+`records` array contains signed `PeerRecord`s; `peers` is the legacy URL list.
+A new node seeded with one member should appear in that member's peer list
+within a few seconds and should learn the rest of the network from it.
 
 ## 7. Register a relay
 
@@ -156,6 +157,31 @@ Keep `NOCTURNE_RPC_TOKEN` in `/etc/nocturne/node.env` with mode `0600`.
 5. Confirm the height advances and finality is non-zero before re-enabling
    traffic.
 
+## 10. Public testnet
+
+`scripts/public-testnet.sh` starts three independent validators, verifies the
+signed peer records and checks finality. Use it to rehearse a public seed:
+
+```bash
+KEEP_RUNNING=1 \
+PUBLIC_SEED_URL=https://seed1.example.net \
+PUBLIC_SECONDARY_URL=https://seed2.example.net \
+./scripts/public-testnet.sh
+```
+
+It builds the node if needed, creates a fresh three-validator genesis, starts
+the nodes on ports 12000-12002 and prints heights and finality. With
+`KEEP_RUNNING=1` it leaves the data directory and processes in place; the
+script prints the path. This is a testnet rehearsal, not a mainnet ceremony.
+See `docs/testnet-proof.md` for a recorded public run.
+
+## 11. Platform-native signing
+
+`./scripts/check-release-signing.sh` reports whether Android, Windows and
+macOS signing material is present. It never prints secret values. Until the
+owner supplies certificates, releases are checksummed and Sigstore-signed but
+not trusted by the operating systems. See `docs/release-signing.md`.
+
 ## Production checklist
 
 - [ ] Unique validator key per host, backed up offline.
@@ -166,3 +192,5 @@ Keep `NOCTURNE_RPC_TOKEN` in `/etc/nocturne/node.env` with mode `0600`.
 - [ ] Relay WAL directory is on persistent storage.
 - [ ] Monitoring covers height lag, finality lag, peer count and WAL depth.
 - [ ] Release artifact checksum and Sigstore provenance verified.
+- [ ] Platform-native signatures verified on Windows, macOS and Android.
+- [ ] Every advertised peer record verifies against its Ed25519 identity.

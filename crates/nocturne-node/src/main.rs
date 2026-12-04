@@ -450,11 +450,12 @@ async fn main() -> Result<()> {
             rpc_token,
         } => {
             let identity = parse_key(&key)?;
-            let node = state::AppState::open(
+            let node = state::AppState::open_with_identity(
                 &data_dir,
                 peer.clone(),
                 advertise,
                 effective_token(rpc_token, rpc),
+                Some(identity.clone()),
             )?;
             tracing::info!(
                 address = %identity.address(),

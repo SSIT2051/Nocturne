@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use nocturne_chain::{Chain, SignedTx};
+use nocturne_crypto::Identity;
 
 use crate::auth::Sessions;
 use crate::peer::{PeerBook, PeerManager};
@@ -66,11 +67,14 @@ impl RateLimiter {
 
 impl AppState {
     /// Open a node from an existing chain file.
-    pub fn open(
+    ///
+    /// The advertised peer record is signed with `identity`.
+    pub fn open_with_identity(
         data_dir: impl AsRef<Path>,
         peers: Vec<String>,
         advertise: Option<String>,
         rpc_token: Option<String>,
+        identity: Option<Identity>,
     ) -> Result<Arc<Self>> {
         let data_dir = data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&data_dir).context("create data dir")?;
@@ -86,7 +90,7 @@ impl AppState {
             chain: RwLock::new(chain),
             mempool: RwLock::new(Vec::new()),
             data_dir,
-            peers: PeerBook::new(peers, advertise),
+            peers: PeerBook::with_identity(peers, advertise, identity),
             peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,
@@ -103,6 +107,18 @@ impl AppState {
         advertise: Option<String>,
         rpc_token: Option<String>,
     ) -> Result<Arc<Self>> {
+        Self::from_chain_with_identity(data_dir, chain, peers, advertise, rpc_token, None)
+    }
+
+    /// Build an in-memory node that signs its advertised peer record.
+    pub fn from_chain_with_identity(
+        data_dir: impl AsRef<Path>,
+        chain: Chain,
+        peers: Vec<String>,
+        advertise: Option<String>,
+        rpc_token: Option<String>,
+        identity: Option<Identity>,
+    ) -> Result<Arc<Self>> {
         let data_dir = data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&data_dir).context("create data dir")?;
         let state_root = std::sync::RwLock::new(chain.state.state_root());
@@ -110,7 +126,7 @@ impl AppState {
             chain: RwLock::new(chain),
             mempool: RwLock::new(Vec::new()),
             data_dir,
-            peers: PeerBook::new(peers, advertise),
+            peers: PeerBook::with_identity(peers, advertise, identity),
             peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,

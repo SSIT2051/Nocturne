@@ -184,6 +184,8 @@ pub async fn run_sync(state: Arc<AppState>, interval: Duration) {
 #[derive(Deserialize)]
 struct PeersResponse {
     peers: Vec<String>,
+    #[serde(default)]
+    records: Vec<crate::peer::PeerRecord>,
 }
 
 /// Ask peers for their peer lists and merge new URLs into the peer book.
@@ -205,9 +207,12 @@ pub async fn run_discovery(state: Arc<AppState>, interval: Duration) {
                 Ok(response) => match response.json::<PeersResponse>().await {
                     Ok(body) => {
                         state.peer_health.success(&peer, started.elapsed());
-                        let added = state.peers.add(body.peers).await;
-                        if added > 0 {
-                            tracing::info!(peer, added, "discovered peers");
+                        let (added, rejected) = state.peers.add_records(body.records).await;
+                        if added > 0 || rejected > 0 {
+                            tracing::info!(peer, added, rejected, "discovered peers");
+                        }
+                        if body.peers.is_empty() && added == 0 {
+                            tracing::debug!(peer, "peer discovery returned no signed records");
                         }
                     }
                     Err(error) => {

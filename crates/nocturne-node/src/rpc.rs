@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::peer::PeerRecord;
 use crate::state::AppState;
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
@@ -119,12 +120,14 @@ struct StatusResponse {
 #[derive(Serialize)]
 struct PeersResponse {
     peers: Vec<String>,
+    records: Vec<PeerRecord>,
     advertise: Option<String>,
 }
 
 async fn peers(State(state): State<Arc<AppState>>) -> ApiResult<PeersResponse> {
     Ok(Json(PeersResponse {
         peers: state.peers.advertised().await,
+        records: state.peers.records().await,
         advertise: state.peers.advertise().map(str::to_string),
     }))
 }
@@ -790,10 +793,10 @@ async fn broadcast_tx(state: &Arc<AppState>, tx: &SignedTx) {
 
 async fn submit_vote(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(vote): Json<Vote>,
 ) -> ApiResult<Value> {
-    authorize(&state, &headers)?;
+    // Votes are signed by a validator and verified by the chain, so peer
+    // gossip must not require the local RPC bearer token.
     let mut chain = state.chain.write().await;
     match chain.add_vote(vote) {
         Ok(()) => Ok(Json(json!({
@@ -806,10 +809,9 @@ async fn submit_vote(
 
 async fn submit_block(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(block): Json<nocturne_chain::Block>,
 ) -> ApiResult<Value> {
-    authorize(&state, &headers)?;
+    // Blocks are validated by the chain before they are applied.
     let mut chain = state.chain.write().await;
     let height = block.header.height;
     match chain.apply_block(&block) {

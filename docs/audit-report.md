@@ -44,15 +44,17 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 27 | Medium | Hosted desktop and mobile relays drained settlements without submitting claims. | Both now fetch the nonce and fee, sign `ClaimRelay`/`SettleChannel`, and POST to the node. | `cargo check -p nocturne-native`, `cargo check -p nocturne-mobile` |
 | 28 | Medium | Transactions submitted to one node did not reach peers. | `/v1/gossip/tx` validates, deduplicates and rebroadcasts; `submit_tx` also broadcasts. | `nocturne-node` tests |
 | 29 | Medium | The design had no two-proxy or validation-server topology. | `RelayConfig::upstream` forwards frames through a second relay; `nocturne validate` is a stateless validation server. | `two_relay_chain_carries_traffic`, validation tests |
-| 30 | Critical | There is still no independent external audit or mainnet deployment proof. | Tracked as an open blocker, not fixed by code. The repository now carries reproducible self-audit evidence and a published audit scope. | `docs/audit-report.md`, `docs/external-audit.md` |
+| 30 | Critical | There is still no independent external audit or mainnet deployment proof. | Still an open blocker. The repository carries reproducible self-audit evidence, a published audit scope and a public three-validator testnet run, but none of these substitutes for a third-party audit or a mainnet ceremony. | `docs/audit-report.md`, `docs/external-audit.md`, `docs/testnet-proof.md` |
 | 31 | High | Hosted desktop and mobile claims were submitted but not durable: a crash or an RPC outage lost the settlement. | New `nocturne-wal` content-addressed queue. Desktop and Android persist `TxKind` before submission, retry every two seconds and remove only after acceptance; nonces are fetched at submission time. | `nocturne-wal` tests, `cargo check -p nocturne-native`, `cargo check -p nocturne-mobile` |
 | 32 | Medium | Peer sync and gossip hammered every configured peer with no health state. | `PeerManager` tracks consecutive failures, exponential backoff (1s to 60s) and latency; sync, block/vote gossip and transaction gossip skip backed-off peers. | `peer::tests` |
 | 33 | High | Consensus was only exercised with three validators in one process. | `genesis --validators N --key-dir` creates a multi-validator chain. `scripts/multinode.sh` starts three independent node processes, each with its own chain file, and proves height convergence and finality. | `scripts/multinode.sh`, `verify.sh` |
 | 34 | Medium | Tauri and Android runtimes were not exercised in this environment. | The Tauri shell builds after installing WebKit/GTK and stays up under Xvfb. CI builds the AppImage, smoke-tests it headless, builds the native Compose APK with both ABIs and uploads it. | `cargo check -p nocturne-desktop`, `xvfb-run`, `.github/workflows/build.yml` |
-| 35 | High | A public network had no discovery path: every node needed a static list of every peer. | `PeerBook` plus `/v1/peers` and a discovery loop. A node seeded with one reachable peer learns the rest; `--advertise` publishes its own URL. The peer set is deduplicated, URL-normalized and capped. | `peer::tests::peer_book_*`, `scripts/multinode.sh` discovery assertion |
+| 35 | High | A public network had no discovery path: every node needed a static list of every peer. | `PeerBook` plus `/v1/peers` and a discovery loop. A node seeded with one reachable peer learns the rest; `--advertise` publishes a signed `PeerRecord` binding the URL to the node's Ed25519 key and `noct1` address. Receivers verify the signature, address and sequence before merging. The peer set is deduplicated, URL-normalized and capped. | `peer::tests`, `scripts/multinode.sh` discovery assertion, public testnet record verification |
 | 36 | Medium | The Android APK was built but never booted, so a JNI or Compose startup failure could reach users. | CI installs the native APK on an API 30 AOSP x86_64 emulator, launches `MainActivity`, asserts it is the resumed activity and fails on an `AndroidRuntime` fatal exception. | `.github/workflows/build.yml` `android-native` job |
 | 37 | Medium | Release packages had no checksums, signatures or provenance. | Tag builds publish a `SHA256SUMS` manifest, GitHub build-provenance attestations and keyless Sigstore bundles for every artifact. The release job verifies each bundle before publishing. | `.github/workflows/build.yml` `release` job |
 | 38 | Low | Operators had no onboarding runbook for keys, TLS, seeds, systemd, monitoring and upgrades. | Added `docs/operators.md` with a genesis ceremony, node startup, discovery, firewall/TLS, relay registration, systemd unit, upgrade procedure and production checklist. | `docs/operators.md` |
+| 39 | High | A node bound to a public interface required an RPC bearer token on `/v1/vote` and `/v1/block`, so peer validators could not gossip votes and the public network never finalized. | Vote and block gossip are now accepted without the local bearer token; both payloads are already signed and validated by the chain. Mutating wallet and auth routes still require the token. | public testnet `height=35 finalized=35`, `scripts/public-testnet.sh` |
+| 40 | Medium | The project had no public deployment proof. | `scripts/public-testnet.sh` starts three independent validators with a release binary, verifies signed peer records and finality, and supports public HTTPS seed URLs. A recorded run is in `docs/testnet-proof.md`. | `docs/testnet-proof.md` |
 
 ## New protocol work
 
@@ -115,9 +117,15 @@ The upgrade adds, and tests:
 * Release artifacts have checksums, provenance attestations and keyless
   Sigstore bundles, but platform-native signing still needs the owner's
   Authenticode, Apple and Android release certificates.
-* Peer discovery is URL-based and unauthenticated. The peer book is bounded and
-  deduplicated, but an attacker who controls a seed can bias which peers a new
-  node learns about.
+* Peer discovery is authenticated with signed `PeerRecord`s, but a seed can
+  still withhold peers or advertise many identities it controls. The peer book
+  is bounded and deduplicated; seed reputation and independent seed sets remain
+  operational work.
+* The public testnet proof is a short-lived three-validator run on runtime
+  hosts. It is not a mainnet ceremony, a long-running seed fleet or economic
+  traffic.
+* Platform-native signing is still blocked on owner certificates; the release
+  is checksummed and Sigstore-signed, not Authenticode/Apple/Android-signed.
 
 ## How to reproduce
 
