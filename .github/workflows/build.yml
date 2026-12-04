@@ -305,7 +305,7 @@ jobs:
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -camera-back none -camera-front none
           script: |
-            set -euo pipefail
+            set -eu
             APK=$(find apps/android/app/build/outputs/apk/debug -name '*.apk' | head -1)
             adb install -r "$APK"
             adb shell am start -W -n network.nocturne.app/.MainActivity
