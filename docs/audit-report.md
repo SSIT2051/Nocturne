@@ -62,6 +62,8 @@ The upgrade adds, and tests:
 * Slashing has no challenge period or bonded reporter yet.
 * The chain file has no version byte; a format change requires a migration.
 * The mempool is in memory and there is no fee market for inclusion order.
+* A paid session that spans more than one epoch boundary must refresh the
+  voucher epoch; the devnet channel config is static.
 * The desktop Tauri build requires system WebKit/GTK libraries; the CLI and
   tests do not.
 
@@ -73,5 +75,5 @@ cargo clippy --workspace --exclude nocturne-desktop --all-targets
 ./scripts/verify.sh
 ```
 
-`verify.sh` runs 138 tests and 20 live checks, including the free tunnel and the
+`verify.sh` runs 138 tests and 21 live checks, including the free tunnel and the
 Tier-2 escrow settlement.
