@@ -34,7 +34,17 @@ one validator key to two hosts: equivocation is slashable.
 
 For a single-validator network, omit `--validators` and use `--key-out`.
 
-## 3. Start a node
+## 3. Verify a release
+
+```bash
+./scripts/verify-release.sh v0.1.1-rc1
+```
+
+The script downloads the tag assets, checks `SHA256SUMS` and verifies every
+keyless Sigstore bundle against the GitHub Actions OIDC issuer. Verify the tag
+before installing a release binary.
+
+## 4. Start a node
 
 ```bash
 nocturne node \
@@ -54,7 +64,7 @@ nocturne node \
 - `--rpc-token` is required for mutating RPC routes. Gossip routes remain
   self-authenticating so peers do not need the token.
 
-## 4. Firewall and TLS
+## 5. Firewall and TLS
 
 Expose only the RPC port to other nodes and clients. Put it behind a TLS
 reverse proxy if it is on the public internet; `--advertise` should then be the
@@ -64,7 +74,7 @@ A minimal reverse-proxy target is `127.0.0.1:8545`, with the proxy forwarding
 `/v1/` and `/health`. Keep the node's own bind on loopback when a proxy is in
 front of it.
 
-## 5. Health and discovery
+## 6. Health and discovery
 
 ```bash
 curl -fsS https://node1.example.net/health
@@ -77,7 +87,7 @@ curl -fsS https://node1.example.net/v1/peers | jq
 seeded with one member should appear in that member's peer list within a few
 seconds and should learn the rest of the network from it.
 
-## 6. Register a relay
+## 7. Register a relay
 
 A relay needs stake and a public endpoint:
 
@@ -105,7 +115,7 @@ nocturne relay \
 The relay writes claims and settlements to `nocturne-wal` before submission and
 retries after an RPC outage.
 
-## 7. systemd
+## 8. systemd
 
 ```ini
 [Unit]
@@ -137,7 +147,7 @@ WantedBy=multi-user.target
 
 Keep `NOCTURNE_RPC_TOKEN` in `/etc/nocturne/node.env` with mode `0600`.
 
-## 8. Upgrades
+## 9. Upgrades
 
 1. Stop the service.
 2. Back up `chain.bin` and the relay WAL directory.
