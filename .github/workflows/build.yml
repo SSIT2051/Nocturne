@@ -380,7 +380,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          find artifacts -type f -exec cp {} release/ \;
+          find artifacts -type f \
+            \( -name '*.apk' -o -name '*.aab' -o -name '*.deb' -o -name '*.rpm' \
+               -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
+               -o -name 'Nocturne_*.tar.gz' -o -name 'nocturne' \) \
+            ! -name 'linuxdeploy*' ! -name '*-debug.apk' \
+            -exec cp {} release/ \;
           cd release
           sha256sum * > ../SHA256SUMS
           cat ../SHA256SUMS
