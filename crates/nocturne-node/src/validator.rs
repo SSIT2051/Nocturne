@@ -74,7 +74,7 @@ async fn broadcast(state: &Arc<AppState>, block: &Block, vote: &Vote) {
     if peers.is_empty() {
         return;
     }
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     for peer in state.peer_health.due(&peers) {
         let block_url = format!("{}/v1/block", peer.trim_end_matches('/'));
         let started = Instant::now();
@@ -125,7 +125,7 @@ pub async fn run_voter(state: Arc<AppState>, identity: Identity, interval: Durat
         for peer in state.peer_health.due(&peers) {
             let url = format!("{}/v1/vote", peer.trim_end_matches('/'));
             let started = Instant::now();
-            match reqwest::Client::new().post(&url).json(&vote).send().await {
+            match crate::http::client().post(&url).json(&vote).send().await {
                 Ok(_) => state.peer_health.success(&peer, started.elapsed()),
                 Err(error) => {
                     state.peer_health.failure(&peer);
@@ -138,7 +138,7 @@ pub async fn run_voter(state: Arc<AppState>, identity: Identity, interval: Durat
 
 /// Pull blocks from configured peers forever.
 pub async fn run_sync(state: Arc<AppState>, interval: Duration) {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let mut ticker = tokio::time::interval(interval);
     loop {
         ticker.tick().await;
@@ -194,7 +194,7 @@ struct PeersResponse {
 /// and the peers it knows, so the new node can join the rest of the network
 /// without a static list of every operator.
 pub async fn run_discovery(state: Arc<AppState>, interval: Duration) {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -245,7 +245,7 @@ pub async fn submit_gossip_tx(
     tx: &nocturne_chain::SignedTx,
 ) -> Result<serde_json::Value> {
     let url = format!("{}/v1/gossip/tx", rpc.trim_end_matches('/'));
-    let response = reqwest::Client::new().post(&url).json(tx).send().await?;
+    let response = crate::http::client().post(&url).json(tx).send().await?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -260,7 +260,7 @@ pub async fn submit_remote_tx(
     tx: &nocturne_chain::SignedTx,
 ) -> Result<serde_json::Value> {
     let url = format!("{}/v1/tx", rpc.trim_end_matches('/'));
-    let response = reqwest::Client::new().post(&url).json(tx).send().await?;
+    let response = crate::http::client().post(&url).json(tx).send().await?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();

@@ -45,6 +45,16 @@ reported `height=961 finalized_height=960`, `validators=3`, `peers=2` and three
 signed peer records. No restart or manual intervention occurred between the
 observations.
 
+## Stall and recovery
+
+At 22:28 UTC the three processes stopped producing at height 1640 while all
+three still answered RPC. The proposer loop was waiting on outbound peer calls
+that had no deadline; a connection that stopped responding could block it
+indefinitely. The fix adds a shared client with a 2s connect timeout and a 5s
+request timeout, covered by a stalled-peer test. The nodes were restarted on the
+same chain files at 23:01 UTC, resumed from 1640, and reached
+`height=1679 finalized_height=1679` two minutes later.
+
 ## What this proves
 
 - A release binary can run a multi-validator public testnet.

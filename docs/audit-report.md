@@ -55,6 +55,7 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 38 | Low | Operators had no onboarding runbook for keys, TLS, seeds, systemd, monitoring and upgrades. | Added `docs/operators.md` with a genesis ceremony, node startup, discovery, firewall/TLS, relay registration, systemd unit, upgrade procedure and production checklist. | `docs/operators.md` |
 | 39 | High | A node bound to a public interface required an RPC bearer token on `/v1/vote` and `/v1/block`, so peer validators could not gossip votes and the public network never finalized. | Vote and block gossip are now accepted without the local bearer token; both payloads are already signed and validated by the chain. Mutating wallet and auth routes still require the token. | public testnet `height=35 finalized=35`, `scripts/public-testnet.sh` |
 | 40 | Medium | The project had no public deployment proof. | `scripts/public-testnet.sh` starts three independent validators with a release binary, verifies signed peer records and finality, and supports public HTTPS seed URLs. A recorded run is in `docs/testnet-proof.md`. | `docs/testnet-proof.md` |
+| 41 | High | Outbound peer and wallet HTTP calls used `reqwest::Client::new()` with no deadline. A peer that accepted a connection and stopped responding could block the proposer loop indefinitely; the public testnet stalled at height 1640 while all three processes remained alive and answered RPC. | A shared client sets a 2s connect timeout and a 5s request timeout. All node gossip, sync, discovery, wallet and validation calls use it. | `http::tests::a_peer_that_never_responds_times_out`, testnet resumed from 1640 to 1679 after restart |
 
 ## New protocol work
 
@@ -130,7 +131,7 @@ The upgrade adds, and tests:
 ## How to reproduce
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 174 tests
+cargo test --workspace --exclude nocturne-desktop   # 175 tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo audit                                        # no vulnerabilities
 ./scripts/verify.sh                                # 36 live checks

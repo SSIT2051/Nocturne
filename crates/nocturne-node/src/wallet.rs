@@ -123,7 +123,7 @@ pub async fn send(
     };
     let signed = SignedTx::sign(Tx::new(nonce, fee, kind), identity);
     let url = format!("{}/v1/tx", rpc.trim_end_matches('/'));
-    let response = reqwest::Client::new()
+    let response = crate::http::client()
         .post(&url)
         .json(&signed)
         .send()

@@ -782,7 +782,7 @@ async fn broadcast_tx(state: &Arc<AppState>, tx: &SignedTx) {
     if peers.is_empty() {
         return;
     }
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     for peer in state.peer_health.due(&peers) {
         let url = format!("{}/v1/gossip/tx", peer.trim_end_matches('/'));
         if let Err(error) = client.post(&url).json(tx).send().await {

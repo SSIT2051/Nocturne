@@ -22,7 +22,7 @@ input; do not audit a moving branch.
 
 ```bash
 git fetch --tags
-git checkout v0.1.1-rc3
+git checkout v0.1.1-rc6
 git rev-parse HEAD
 ```
 
@@ -57,7 +57,7 @@ The full list is in [`external-audit.md`](external-audit.md).
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --exclude nocturne-desktop   # 174 tests
+cargo test --workspace --exclude nocturne-desktop   # 175 tests
 cargo audit                                        # no vulnerabilities
 ./scripts/verify.sh                                # 36 live checks
 ./scripts/multinode.sh                             # consensus plus discovery

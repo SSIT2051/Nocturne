@@ -64,7 +64,7 @@ async fn forward(rpc: &str, tx: &SignedTx) -> Result<(), String> {
     // Gossip is self-authenticating: the node verifies the transaction
     // signature, so the validation server needs no RPC bearer token.
     let url = format!("{}/v1/gossip/tx", rpc.trim_end_matches('/'));
-    let response = reqwest::Client::new()
+    let response = crate::http::client()
         .post(&url)
         .json(tx)
         .send()

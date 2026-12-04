@@ -2,6 +2,7 @@
 
 mod auth;
 mod devnet;
+mod http;
 mod peer;
 mod relay_node;
 mod rpc;
