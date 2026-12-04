@@ -71,6 +71,9 @@ attestations and keyless Sigstore bundles.
 ## Evidence an auditor should receive
 
 - Commit hash and tag.
+- The audit evidence bundle produced by `scripts/audit-bundle.sh`, containing
+  the tracked source, test and live-check logs, dependency audit output, the
+  public testnet run and the signing-blocker report.
 - `SHA256SUMS` and the Sigstore bundle for every artifact.
 - CI run URL with all jobs green.
 - `docs/audit-report.md`, `docs/threat-model.md`, `docs/external-audit.md`.
