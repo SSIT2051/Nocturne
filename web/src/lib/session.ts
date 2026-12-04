@@ -114,6 +114,30 @@ export async function postAsSession<T>(
   }
 }
 
+export function useEarnings(address: string | null, refreshMs = 4000) {
+  const [earnings, setEarnings] = useState<import("./types").Earnings | null>(null);
+  useEffect(() => {
+    if (!address) {
+      setEarnings(null);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      const next = await getJson<import("./types").Earnings>(
+        `/v1/earnings/${address}`,
+      );
+      if (!cancelled) setEarnings(next);
+    };
+    load();
+    const timer = setInterval(load, refreshMs);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [address, refreshMs]);
+  return earnings;
+}
+
 export type Market = {
   clearing_price_per_mb: number;
   floor_price_per_mb: number;

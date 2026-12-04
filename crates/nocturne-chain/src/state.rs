@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::ChainError;
 use crate::params::{
     boost_multiplier_pct, epoch_emission, epoch_of, relay_epoch_capacity_bytes, Region,
-    BID_VALID_BLOCKS, BOOSTER_SHARE_PCT, BOOST_LOCK_BLOCKS, MARKET_FLOOR_PRICE, MAX_CHANNEL_EPOCHS,
-    MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE,
-    MIN_VALIDATOR_STAKE, PREMIUM_BURN_PCT, PREMIUM_POOL_PCT, RELAY_SLASH_BURN_PCT,
-    UNBONDING_BLOCKS,
+    BID_VALID_BLOCKS, BOOSTER_SHARE_PCT, BOOST_LOCK_BLOCKS, GEO_PROBE_CHALLENGE_BLOCKS,
+    GEO_PROBE_SLASH_PCT, MARKET_FLOOR_PRICE, MAX_CHANNEL_EPOCHS, MAX_CLAIM_PER_EPOCH,
+    MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE, MIN_VALIDATOR_STAKE,
+    PREMIUM_BURN_PCT, PREMIUM_POOL_PCT, RELAY_SLASH_BURN_PCT, UNBONDING_BLOCKS,
 };
 use crate::tx::{FraudProof, SignedTx, TxKind};
 
@@ -39,6 +39,54 @@ pub struct Account {
     pub unbonding: u64,
     /// Height at which unbonding completes.
     pub unbonding_until: u64,
+}
+
+/// Tier-1 reputation for a relay.
+///
+/// The score starts at [`ReputationScore::START`] and moves with every
+/// successful receipt, geo probe and challenge. It is a separate signal from
+/// stake: a new relay can earn weight by serving traffic, and a relay that
+/// fails probes loses weight without losing its stake.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReputationScore {
+    /// Score in `0..=MAX`.
+    pub score: u64,
+    /// Number of observations folded into the score.
+    pub samples: u64,
+    /// Height of the last observation.
+    pub last_updated: u64,
+}
+
+impl Default for ReputationScore {
+    fn default() -> Self {
+        Self {
+            score: Self::START,
+            samples: 0,
+            last_updated: 0,
+        }
+    }
+}
+
+impl ReputationScore {
+    /// Highest score.
+    pub const MAX: u64 = 1_000;
+    /// Starting score for a relay with no history.
+    pub const START: u64 = 500;
+    /// Weight multiplier in percent, from 50% at zero to 100% at [`Self::MAX`].
+    pub fn weight_pct(self) -> u64 {
+        50 + self.score.min(Self::MAX) / 20
+    }
+
+    /// Fold one healthy or unhealthy observation into the score.
+    pub fn observe(&mut self, healthy: bool, height: u64) {
+        self.samples = self.samples.saturating_add(1);
+        self.last_updated = height;
+        if healthy {
+            self.score = self.score.saturating_add(10).min(Self::MAX);
+        } else {
+            self.score = self.score.saturating_sub(100);
+        }
+    }
 }
 
 /// Relay registry entry.
@@ -68,6 +116,31 @@ pub struct RelayInfo {
     pub epoch: u64,
     /// Amount already claimed in `epoch`.
     pub claimed_this_epoch: u64,
+    /// Tier-1 reputation.
+    pub reputation: ReputationScore,
+}
+
+/// A validator geo probe waiting out its challenge window.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProbeRecord {
+    /// Relay being measured.
+    pub relay: Address,
+    /// Region the relay advertised.
+    pub region: Region,
+    /// Measured round-trip time.
+    pub rtt_ms: u32,
+    /// Validator that submitted the probe.
+    pub reporter: Address,
+    /// Epoch the probe belongs to.
+    pub epoch: u64,
+    /// Height the probe was recorded.
+    pub recorded_at: u64,
+    /// Last height at which it can be challenged.
+    pub challenge_until: u64,
+    /// Validator that successfully challenged it.
+    pub challenged_by: Option<Address>,
+    /// Whether the probe has been applied to the relay.
+    pub finalized: bool,
 }
 
 /// A boost position: tokens locked behind one relay by one account.
@@ -166,15 +239,15 @@ pub struct State {
     /// Receipt identifiers that have already been paid.
     pub used_receipts: BTreeSet<[u8; 32]>,
     /// Total minted supply, gross of burns.
-    pub total_supply: u64,
+    pub total_supply: u128,
     /// Sum of all active stake.
-    pub total_staked: u64,
+    pub total_staked: u128,
     /// Tokens available to pay relay claims.
-    pub reward_pool: u64,
+    pub reward_pool: u128,
     /// Fees collected in the block currently being applied.
-    pub fee_pool: u64,
+    pub fee_pool: u128,
     /// Tokens destroyed by slashing and by burned base fees.
-    pub burned: u64,
+    pub burned: u128,
     /// Base fee every transaction in the next block must cover.
     pub base_fee: u64,
     /// Epoch the demand counter below refers to.
@@ -197,6 +270,8 @@ pub struct State {
     pub bids: BTreeMap<Address, BidInfo>,
     /// Result of the most recent auction.
     pub market: Market,
+    /// Geo probes keyed by `(relay, epoch)`.
+    pub probes: BTreeMap<(Address, u64), ProbeRecord>,
 }
 
 impl State {
@@ -227,6 +302,7 @@ impl State {
                 clearing_price_per_mb: MARKET_FLOOR_PRICE,
                 ..Default::default()
             },
+            probes: BTreeMap::new(),
         }
     }
 
@@ -237,22 +313,22 @@ impl State {
     }
 
     /// Gross tokens ever minted.
-    pub fn total_minted(&self) -> u64 {
+    pub fn total_minted(&self) -> u128 {
         self.total_supply
     }
 
     /// Tokens permanently destroyed.
-    pub fn total_burned(&self) -> u64 {
+    pub fn total_burned(&self) -> u128 {
         self.burned
     }
 
     /// Tokens still in circulation.
-    pub fn circulating_supply(&self) -> u64 {
+    pub fn circulating_supply(&self) -> u128 {
         self.total_supply.saturating_sub(self.burned)
     }
 
     /// Tokens that may still be minted before the hard cap.
-    pub fn mintable_headroom(&self) -> u64 {
+    pub fn mintable_headroom(&self) -> u128 {
         MAX_SUPPLY.saturating_sub(self.circulating_supply())
     }
 
@@ -288,11 +364,11 @@ impl State {
     }
 
     /// Total stake held by active validators.
-    pub fn total_validator_stake(&self) -> u64 {
+    pub fn total_validator_stake(&self) -> u128 {
         self.accounts
             .values()
             .filter(|a| a.stake >= MIN_VALIDATOR_STAKE)
-            .map(|a| a.stake)
+            .map(|a| a.stake as u128)
             .sum()
     }
 
@@ -597,6 +673,34 @@ impl State {
                 if *epoch != current_epoch {
                     return Err(ChainError::ReceiptEpoch);
                 }
+                if self.probes.contains_key(&(*relay, *epoch)) {
+                    return Err(ChainError::ProbeAlreadyRecorded);
+                }
+            }
+            TxKind::ChallengeProbe {
+                relay,
+                epoch,
+                observed_rtt_ms,
+            } => {
+                if stake < MIN_VALIDATOR_STAKE {
+                    return Err(ChainError::NotAValidator);
+                }
+                let probe = self
+                    .probes
+                    .get(&(*relay, *epoch))
+                    .ok_or(ChainError::ProbeNotFound)?;
+                if probe.finalized {
+                    return Err(ChainError::ProbeWindowClosed);
+                }
+                if height > probe.challenge_until {
+                    return Err(ChainError::ProbeWindowClosed);
+                }
+                if probe.reporter == sender {
+                    return Err(ChainError::ProbeReporterConflict);
+                }
+                if *observed_rtt_ms <= GEO_PROBE_MAX_RTT_MS {
+                    return Err(ChainError::BadProbeChallenge);
+                }
             }
         }
 
@@ -607,8 +711,10 @@ impl State {
             account.balance -= required;
             account.nonce += 1;
         }
-        self.burned = self.burned.saturating_add(self.base_fee);
-        self.fee_pool = self.fee_pool.saturating_add(signed.tx.fee - self.base_fee);
+        self.burned = self.burned.saturating_add(self.base_fee as u128);
+        self.fee_pool = self
+            .fee_pool
+            .saturating_add((signed.tx.fee - self.base_fee) as u128);
 
         match &signed.tx.kind {
             TxKind::Transfer { to, amount } => {
@@ -622,7 +728,7 @@ impl State {
                     .ok_or(ChainError::Overflow)?;
                 self.total_staked = self
                     .total_staked
-                    .checked_add(*amount)
+                    .checked_add(*amount as u128)
                     .ok_or(ChainError::Overflow)?;
             }
             TxKind::Unstake { amount } => {
@@ -631,7 +737,7 @@ impl State {
                 account.stake -= amount;
                 account.unbonding = account.unbonding.saturating_add(*amount);
                 account.unbonding_until = account.unbonding_until.max(unlock);
-                self.total_staked = self.total_staked.saturating_sub(*amount);
+                self.total_staked = self.total_staked.saturating_sub(*amount as u128);
             }
             TxKind::RegisterRelay {
                 endpoint,
@@ -654,6 +760,7 @@ impl State {
                     earned: 0,
                     epoch: current_epoch,
                     claimed_this_epoch: 0,
+                    reputation: ReputationScore::default(),
                 });
                 entry.endpoint = endpoint.clone();
                 entry.price_per_mb = *price_per_mb;
@@ -745,18 +852,31 @@ impl State {
             }
             TxKind::RecordProbe {
                 relay,
+                region,
                 rtt_ms,
                 epoch,
-                ..
             } => {
-                if let Some(entry) = self.relays.get_mut(relay) {
-                    entry.uptime_sla_multiplier = if *rtt_ms <= GEO_PROBE_MAX_RTT_MS {
-                        100
-                    } else {
-                        0
-                    };
-                    entry.last_probe_epoch = *epoch;
-                }
+                self.probes.insert(
+                    (*relay, *epoch),
+                    ProbeRecord {
+                        relay: *relay,
+                        region: *region,
+                        rtt_ms: *rtt_ms,
+                        reporter: sender,
+                        epoch: *epoch,
+                        recorded_at: height,
+                        challenge_until: height.saturating_add(GEO_PROBE_CHALLENGE_BLOCKS),
+                        challenged_by: None,
+                        finalized: false,
+                    },
+                );
+            }
+            TxKind::ChallengeProbe {
+                relay,
+                epoch,
+                observed_rtt_ms,
+            } => {
+                self.apply_probe_challenge(sender, *relay, *epoch, *observed_rtt_ms);
             }
         }
         Ok(())
@@ -797,7 +917,7 @@ impl State {
         if claimed.saturating_add(amount) > MAX_CLAIM_PER_EPOCH {
             return Err(ChainError::ClaimLimit);
         }
-        if self.reward_pool < amount {
+        if self.reward_pool < amount as u128 {
             return Err(ChainError::EmptyRewardPool);
         }
         Ok(())
@@ -805,7 +925,7 @@ impl State {
 
     fn apply_claim(&mut self, sender: Address, receipt: &nocturne_tunnel::Receipt, amount: u64) {
         let current_epoch = epoch_of(self.height);
-        self.reward_pool -= amount;
+        self.reward_pool -= amount as u128;
         self.used_receipts.insert(receipt.id());
         if self.epoch_index != current_epoch {
             self.epoch_index = current_epoch;
@@ -833,6 +953,7 @@ impl State {
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(amount);
         relay.earned = relay.earned.saturating_add(amount);
+        relay.reputation.observe(true, self.height);
         let account = self
             .accounts
             .get_mut(&sender)
@@ -922,8 +1043,8 @@ impl State {
         let burn = delta * PREMIUM_BURN_PCT / 100;
         let pool = delta * PREMIUM_POOL_PCT / 100;
         let relay_share = delta.saturating_sub(burn).saturating_sub(pool);
-        self.burned = self.burned.saturating_add(burn);
-        self.reward_pool = self.reward_pool.saturating_add(pool);
+        self.burned = self.burned.saturating_add(burn as u128);
+        self.reward_pool = self.reward_pool.saturating_add(pool as u128);
         self.epoch_burn = self.epoch_burn.saturating_add(burn);
         self.epoch_verified_bytes
             .entry(sender)
@@ -1029,10 +1150,10 @@ impl State {
             account.stake = account.stake.saturating_sub(slash);
             slash
         };
-        self.total_staked = self.total_staked.saturating_sub(slash);
+        self.total_staked = self.total_staked.saturating_sub(slash as u128);
         let burn = slash * RELAY_SLASH_BURN_PCT / 100;
         let reward = slash.saturating_sub(burn);
-        self.burned = self.burned.saturating_add(burn);
+        self.burned = self.burned.saturating_add(burn as u128);
         let _ = self.credit(sender, reward);
         self.relays.remove(&relay);
         self.slashed_relays.insert(relay);
@@ -1043,12 +1164,74 @@ impl State {
         }
     }
 
+    /// Apply a challenge to a probe. The challenger must be a different
+    /// validator and the observed latency must be unhealthy.
+    fn apply_probe_challenge(
+        &mut self,
+        challenger: Address,
+        relay: Address,
+        epoch: u64,
+        _observed_rtt_ms: u32,
+    ) {
+        let reporter = {
+            let probe = self.probes.get_mut(&(relay, epoch)).expect("checked");
+            probe.challenged_by = Some(challenger);
+            probe.finalized = true;
+            probe.reporter
+        };
+        if let Some(entry) = self.relays.get_mut(&relay) {
+            entry.uptime_sla_multiplier = 0;
+            entry.last_probe_epoch = epoch;
+            entry.reputation.observe(false, self.height);
+        }
+        let slash = self
+            .accounts
+            .get(&reporter)
+            .map(|account| account.stake * GEO_PROBE_SLASH_PCT / 100)
+            .unwrap_or(0);
+        if slash > 0 {
+            if let Some(account) = self.accounts.get_mut(&reporter) {
+                account.stake = account.stake.saturating_sub(slash);
+            }
+            self.total_staked = self.total_staked.saturating_sub(slash as u128);
+            let burn = slash / 2;
+            self.burned = self.burned.saturating_add(burn as u128);
+            let _ = self.credit(challenger, slash.saturating_sub(burn));
+        }
+    }
+
+    /// Apply probes whose challenge window has closed and drop stale records.
+    fn finalize_probes(&mut self, height: u64) {
+        let current_epoch = epoch_of(height);
+        let due: Vec<(Address, u64)> = self
+            .probes
+            .iter()
+            .filter(|(_, probe)| !probe.finalized && probe.challenge_until <= height)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in due {
+            let healthy = {
+                let probe = self.probes.get_mut(&key).expect("due");
+                probe.finalized = true;
+                probe.rtt_ms <= GEO_PROBE_MAX_RTT_MS && probe.challenged_by.is_none()
+            };
+            if let Some(relay) = self.relays.get_mut(&key.0) {
+                relay.uptime_sla_multiplier = if healthy { 100 } else { 0 };
+                relay.last_probe_epoch = key.1;
+                relay.reputation.observe(healthy, height);
+            }
+        }
+        self.probes
+            .retain(|(_, epoch), probe| probe.finalized || *epoch + 1 >= current_epoch);
+    }
+
     /// Mint the epoch emission and distribute it to the relays that carried
     /// verified paid traffic in the previous epoch.
     ///
     /// Called once at the start of a block, before transactions, so the
     /// previous epoch's counters are still intact.
-    pub fn begin_block(&mut self, height: u64) -> Result<u64, ChainError> {
+    pub fn begin_block(&mut self, height: u64) -> Result<u128, ChainError> {
+        self.finalize_probes(height);
         let current_epoch = epoch_of(height);
         if self.last_epoch_minted == current_epoch {
             return Ok(0);
@@ -1072,7 +1255,9 @@ impl State {
                     }
                     Some((
                         *address,
-                        bytes as u128 * relay.uptime_sla_multiplier as u128 / 100,
+                        bytes as u128 * relay.uptime_sla_multiplier as u128 / 100
+                            * relay.reputation.weight_pct() as u128
+                            / 100,
                     ))
                 })
                 .collect();
@@ -1080,18 +1265,21 @@ impl State {
             if total_weight == 0 {
                 self.reward_pool = self.reward_pool.saturating_add(emission);
             } else {
-                let mut paid = 0u64;
+                let mut paid: u128 = 0;
                 for (index, (address, weight)) in weights.iter().enumerate() {
                     let share = if index + 1 == weights.len() {
                         emission - paid
                     } else {
-                        (emission as u128 * *weight)
-                            .checked_div(total_weight)
-                            .unwrap_or(0) as u64
+                        emission
+                            .checked_mul(*weight)
+                            .and_then(|value| value.checked_div(total_weight))
+                            .unwrap_or(0)
                     };
                     paid = paid.saturating_add(share);
                     if let Some(account) = self.accounts.get_mut(address) {
-                        account.balance = account.balance.saturating_add(share);
+                        account.balance = account
+                            .balance
+                            .saturating_add(u64::try_from(share).unwrap_or(u64::MAX));
                     }
                 }
             }
@@ -1113,7 +1301,7 @@ impl State {
         proposer: &Address,
         _height: u64,
     ) -> Result<u64, ChainError> {
-        let fees = self.fee_pool;
+        let fees = u64::try_from(self.fee_pool).unwrap_or(u64::MAX);
         self.fee_pool = 0;
         if fees > 0 {
             let account = self
@@ -1129,13 +1317,13 @@ impl State {
     }
 
     /// Total tokens held by `address` (balance + stake + unbonding).
-    pub fn net_worth(&self, address: &Address) -> u64 {
+    pub fn net_worth(&self, address: &Address) -> u128 {
         self.accounts
             .get(address)
             .map(|a| {
-                a.balance
-                    .saturating_add(a.stake)
-                    .saturating_add(a.unbonding)
+                (a.balance as u128)
+                    .saturating_add(a.stake as u128)
+                    .saturating_add(a.unbonding as u128)
             })
             .unwrap_or(0)
     }

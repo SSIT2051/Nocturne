@@ -160,7 +160,7 @@ export function ConnectPanel() {
                 </span>
                 <span className="h-3 w-px bg-fg/10" />
                 <span className="font-mono text-[12px] text-fg/45">
-                  {stats.latency} ms
+                  {stats.latency > 0 ? `${stats.latency} ms` : "—"}
                 </span>
               </div>
             )}

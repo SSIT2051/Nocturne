@@ -180,13 +180,13 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStart
     mtu: jint,
     socks_port: jint,
 ) -> jboolean {
-    let stats = {
+    let (stats, stop) = {
         let guard = match session().lock() {
             Ok(guard) => guard,
             Err(_) => return JNI_FALSE,
         };
         match guard.as_ref() {
-            Some(session) => session.stats.clone(),
+            Some(session) => (session.stats.clone(), session.running.clone()),
             None => return JNI_FALSE,
         }
     };
@@ -195,7 +195,7 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStart
     let mtu = if mtu <= 0 { 1500 } else { mtu as usize };
     thread::spawn(move || {
         let device = FdDevice::new(fd);
-        if let Err(error) = nocturne_tun::run(device, socks, mtu, stats) {
+        if let Err(error) = nocturne_tun::run_with_stop(device, socks, mtu, stats, stop) {
             tracing::debug!(%error, "tun loop stopped");
         }
     });

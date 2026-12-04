@@ -12,6 +12,7 @@ data class Relay(
     val staticKey: String,
     val pricePerMb: Long,
     val capacityMbps: Long,
+    val region: String,
 )
 
 /**
@@ -51,6 +52,7 @@ object RelayDirectory {
                     staticKey = item.getString("static_key"),
                     pricePerMb = item.optLong("price_per_mb", 0),
                     capacityMbps = item.optLong("capacity_mbps", 0),
+                    region = item.optString("region", "global"),
                 ),
             )
         }

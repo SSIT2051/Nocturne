@@ -24,6 +24,8 @@ pub struct Relay {
     pub price_per_mb: u64,
     #[serde(default)]
     pub capacity_mbps: u64,
+    #[serde(default)]
+    pub region: String,
     pub identity_key: String,
     pub static_key: String,
 }

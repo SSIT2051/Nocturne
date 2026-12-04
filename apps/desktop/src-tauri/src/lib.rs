@@ -9,7 +9,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nocturne_crypto::{Identity, StaticKey};
 use nocturne_tunnel::{serve_socks, ClientConfig, Receipt};
@@ -26,6 +26,23 @@ struct TunnelState {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     identity: Mutex<Option<Identity>>,
     running: std::sync::atomic::AtomicBool,
+    telemetry: Arc<Mutex<Telemetry>>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Telemetry {
+    bytes_up: u64,
+    bytes_down: u64,
+    sessions: u64,
+    started_at: u64,
+    last_receipt_at: u64,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -35,6 +52,8 @@ struct RelayDto {
     endpoint: String,
     price_per_mb: u64,
     capacity_mbps: u32,
+    #[serde(default)]
+    region: String,
     identity_key: String,
     static_key: String,
 }
@@ -110,14 +129,16 @@ async fn start_tunnel(
         .await
         .map_err(|e| format!("cannot bind {SOCKS_ADDR}: {e}"))?;
     let (tx, mut rx) = mpsc::channel::<Receipt>(64);
+    let telemetry = state.telemetry.clone();
     let task = tauri::async_runtime::spawn(async move {
         tokio::spawn(async move {
             while let Some(receipt) = rx.recv().await {
-                println!(
-                    "session {} bytes, {} owed",
-                    receipt.total_bytes(),
-                    receipt.amount()
-                );
+                if let Ok(mut stats) = telemetry.lock() {
+                    stats.bytes_up = stats.bytes_up.saturating_add(receipt.bytes_up);
+                    stats.bytes_down = stats.bytes_down.saturating_add(receipt.bytes_down);
+                    stats.sessions = stats.sessions.saturating_add(1);
+                    stats.last_receipt_at = unix_now();
+                }
             }
         });
         let _ = serve_socks(listener, cfg, tx).await;
@@ -128,6 +149,12 @@ async fn start_tunnel(
         .running
         .store(true, std::sync::atomic::Ordering::SeqCst);
     *state.identity.lock().map_err(|_| "state poisoned")? = Some(identity.clone());
+    if let Ok(mut telemetry) = state.telemetry.lock() {
+        *telemetry = Telemetry {
+            started_at: unix_now(),
+            ..Default::default()
+        };
+    }
 
     Ok(TunnelInfo {
         address: identity.address().to_string(),
@@ -146,6 +173,9 @@ fn stop_tunnel(state: State<'_, TunnelState>) -> Result<(), String> {
     state
         .running
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut telemetry) = state.telemetry.lock() {
+        telemetry.started_at = 0;
+    }
     Ok(())
 }
 
@@ -158,7 +188,21 @@ fn tunnel_status(state: State<'_, TunnelState>) -> Result<serde_json::Value, Str
         .map_err(|_| "state poisoned")?
         .as_ref()
         .map(|identity| identity.address().to_string());
-    Ok(serde_json::json!({ "running": running, "address": address, "socks": SOCKS_ADDR }))
+    let telemetry = state
+        .telemetry
+        .lock()
+        .map(|telemetry| *telemetry)
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "running": running,
+        "address": address,
+        "socks": SOCKS_ADDR,
+        "bytesUp": telemetry.bytes_up,
+        "bytesDown": telemetry.bytes_down,
+        "sessions": telemetry.sessions,
+        "startedAt": telemetry.started_at,
+        "lastReceiptAt": telemetry.last_receipt_at,
+    }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

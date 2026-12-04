@@ -7,15 +7,16 @@ mod rpc;
 mod socks_node;
 mod state;
 mod validator;
+mod wal;
 mod wallet;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use nocturne_chain::{TxKind, UNITS_PER_TOKEN};
+use nocturne_chain::{genesis, Chain, GenesisAccount, TxKind, UNITS_PER_TOKEN};
 use nocturne_crypto::{Address, Identity, StaticKey};
 use tracing_subscriber::EnvFilter;
 
@@ -45,6 +46,30 @@ enum Command {
         #[arg(long, default_value = "default")]
         account: String,
     },
+    /// Bootstrap a genesis chain file for a new network.
+    Genesis {
+        /// Directory that receives `chain.bin` (and optionally `validator.key`).
+        #[arg(long, default_value = "./data/genesis")]
+        out: PathBuf,
+        /// Phrase that derives the first validator.
+        #[arg(long, env = "NOCTURNE_PHRASE")]
+        phrase: String,
+        /// Account name mixed into the derivation.
+        #[arg(long, default_value = "validator-1")]
+        account: String,
+        /// Initial liquid balance, in NOCT.
+        #[arg(long, default_value = "1000")]
+        balance: String,
+        /// Initial validator stake, in NOCT.
+        #[arg(long, default_value = "50000")]
+        stake: String,
+        /// Optional path for the validator identity seed.
+        #[arg(long)]
+        key_out: Option<PathBuf>,
+        /// Genesis timestamp. Defaults to the current time.
+        #[arg(long)]
+        timestamp: Option<u64>,
+    },
     /// Run a complete local network: validators, relay and SOCKS proxy.
     Devnet {
         #[arg(long, default_value = "127.0.0.1:8545")]
@@ -65,6 +90,9 @@ enum Command {
         /// Require escrow-backed payment vouchers for every tunnel.
         #[arg(long)]
         escrow: bool,
+        /// Relay region: global, sg or eu.
+        #[arg(long, default_value = "global")]
+        region: String,
         /// Bearer token required for mutating RPC calls.
         #[arg(long, env = "NOCTURNE_RPC_TOKEN")]
         rpc_token: Option<String>,
@@ -104,6 +132,9 @@ enum Command {
         /// Require escrow-backed payment vouchers (Tier-2 mode).
         #[arg(long)]
         escrow: bool,
+        /// Directory for the durable claim/settlement WAL.
+        #[arg(long, default_value = "./data/relay")]
+        data_dir: PathBuf,
     },
     /// Run the local SOCKS5 front end.
     Socks {
@@ -181,6 +212,9 @@ enum WalletCommand {
         price_per_mb: u64,
         #[arg(long, default_value_t = 100)]
         capacity_mbps: u32,
+        /// Relay region: global, sg or eu.
+        #[arg(long, default_value = "global")]
+        region: String,
         /// Relay X25519 static key seed in hex. Generated if omitted.
         #[arg(long, env = "NOCTURNE_STATIC_KEY")]
         static_key: Option<String>,
@@ -268,6 +302,57 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Genesis {
+            out,
+            phrase,
+            account,
+            balance,
+            stake,
+            key_out,
+            timestamp,
+        } => {
+            let identity = nocturne_crypto::identity_from_phrase(&phrase, &account)
+                .context("invalid genesis phrase")?;
+            let balance = wallet::parse_amount(&balance)?;
+            let stake = wallet::parse_amount(&stake)?;
+            if stake < nocturne_chain::MIN_VALIDATOR_STAKE {
+                anyhow::bail!(
+                    "stake must be at least {} NOCT",
+                    wallet::format_amount(nocturne_chain::MIN_VALIDATOR_STAKE)
+                );
+            }
+            let timestamp = timestamp.unwrap_or_else(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0)
+            });
+            let (state, block) = genesis(
+                &[GenesisAccount {
+                    identity: identity.clone(),
+                    balance,
+                    stake,
+                }],
+                timestamp,
+            );
+            let chain = Chain::from_genesis(state, block);
+            std::fs::create_dir_all(&out).with_context(|| format!("create {}", out.display()))?;
+            let bytes = bincode::serialize(&chain)?;
+            std::fs::write(out.join("chain.bin"), bytes)?;
+            if let Some(path) = key_out {
+                std::fs::write(&path, identity.to_hex())
+                    .with_context(|| format!("write {}", path.display()))?;
+                println!("wrote validator key {}", path.display());
+            }
+            println!("genesis validator {}", identity.address());
+            println!(
+                "genesis supply {} NOCT",
+                wallet::format_amount(balance + stake)
+            );
+            println!("genesis stake {} NOCT", wallet::format_amount(stake));
+            println!("wrote {}", out.join("chain.bin").display());
+            Ok(())
+        }
         Command::Devnet {
             rpc,
             relay,
@@ -277,8 +362,11 @@ async fn main() -> Result<()> {
             data_dir,
             price_per_mb,
             escrow,
+            region,
             rpc_token,
         } => {
+            let region = nocturne_chain::Region::parse(&region)
+                .ok_or_else(|| anyhow::anyhow!("region must be global, sg or eu"))?;
             devnet::run(devnet::DevnetOptions {
                 rpc,
                 relay,
@@ -288,6 +376,7 @@ async fn main() -> Result<()> {
                 data_dir,
                 price_per_mb,
                 escrow,
+                region,
                 rpc_token: effective_token(rpc_token, rpc),
             })
             .await
@@ -333,6 +422,7 @@ async fn main() -> Result<()> {
             price_per_mb,
             rpc,
             escrow,
+            data_dir,
         } => {
             let identity = parse_key(&key)?;
             let static_key = match static_key {
@@ -344,7 +434,16 @@ async fn main() -> Result<()> {
                 ),
                 None => StaticKey::generate(),
             };
-            relay_node::run(listen, identity, static_key, price_per_mb, rpc, escrow).await
+            relay_node::run(
+                listen,
+                identity,
+                static_key,
+                price_per_mb,
+                rpc,
+                escrow,
+                data_dir.join("wal"),
+            )
+            .await
         }
         Command::Socks {
             listen,
@@ -440,10 +539,13 @@ async fn run_wallet(command: WalletCommand) -> Result<()> {
             endpoint,
             price_per_mb,
             capacity_mbps,
+            region,
             static_key,
             nonce,
         } => {
             let identity = parse_key(&key)?;
+            let region = nocturne_chain::Region::parse(&region)
+                .ok_or_else(|| anyhow::anyhow!("region must be global, sg or eu"))?;
             let static_key = match static_key {
                 Some(seed) => StaticKey::from_bytes(
                     hex::decode(seed)
@@ -462,7 +564,7 @@ async fn run_wallet(command: WalletCommand) -> Result<()> {
                     capacity_mbps,
                     identity_key: identity.public_key(),
                     static_key: static_key.public_key(),
-                    region: nocturne_chain::Region::Global,
+                    region,
                 },
                 0,
                 nonce,

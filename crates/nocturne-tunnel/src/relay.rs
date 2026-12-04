@@ -1,7 +1,7 @@
 //! Exit relay session handling.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
@@ -65,11 +65,29 @@ impl RelayConfig {
             max_session_bytes: 0,
             require_voucher: false,
             max_unpaid_bytes: DEFAULT_MAX_UNPAID_BYTES,
-            replay: Arc::new(Mutex::new(ReplayCache::new(600))),
+            replay: shared_replay(),
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
         }
     }
+
+    /// Use a caller-provided replay cache instead of the process-wide one.
+    pub fn with_replay(mut self, replay: Arc<Mutex<ReplayCache>>) -> Self {
+        self.replay = replay;
+        self
+    }
+}
+
+/// Process-wide handshake replay cache.
+///
+/// Every relay listener in the process (standalone node, desktop host and
+/// mobile host) shares this cache, so a handshake nonce accepted on one
+/// listener cannot be replayed on another.
+pub fn shared_replay() -> Arc<Mutex<ReplayCache>> {
+    static CACHE: OnceLock<Arc<Mutex<ReplayCache>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| Arc::new(Mutex::new(ReplayCache::new(600))))
+        .clone()
 }
 
 fn unix_now() -> u64 {
@@ -488,5 +506,57 @@ pub async fn serve_relay(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn all_relay_configs_share_one_replay_cache() {
+        let a = RelayConfig::new(Identity::generate(), StaticKey::generate(), 1);
+        let b = RelayConfig::new(Identity::generate(), StaticKey::generate(), 2);
+        assert!(
+            Arc::ptr_eq(&a.replay, &b.replay),
+            "relay listeners must share the process replay cache"
+        );
+        let mut cache = a.replay.lock().await;
+        let nonce = [7u8; 16];
+        assert!(cache.check_and_insert(nonce, 1_000));
+        assert!(!cache.check_and_insert(nonce, 1_001));
+    }
+}
+
+#[cfg(test)]
+mod voucher_tests {
+    use super::*;
+    use nocturne_crypto::{expected_amount, Identity, PaymentVoucher, StaticKey, VOUCHER_VERSION};
+
+    #[tokio::test]
+    async fn relay_rejects_a_voucher_that_inflates_the_byte_count() {
+        let relay = Identity::generate();
+        let client = Identity::generate();
+        let cfg = RelayConfig::new(relay.clone(), StaticKey::generate(), 1_000);
+        let mut voucher = PaymentVoucher {
+            version: VOUCHER_VERSION,
+            channel_id: [3u8; 32],
+            session_id: [4u8; 16],
+            epoch: cfg.epoch,
+            seq: 1,
+            bytes_up: 2 * 1_048_576,
+            bytes_down: 0,
+            amount: expected_amount(2 * 1_048_576, 1_000),
+            client: client.address(),
+            relay: relay.address(),
+            client_pubkey: client.public_key(),
+            client_sig: [0u8; 64],
+        };
+        voucher.sign_client(&client);
+        let err = verify_voucher(&voucher, &cfg, 0, 0, None).unwrap_err();
+        assert!(
+            matches!(err, TunnelError::Voucher(_)),
+            "relay must reject an inflated voucher, got {err:?}"
+        );
     }
 }

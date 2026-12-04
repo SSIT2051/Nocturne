@@ -1,6 +1,7 @@
 //! Relay server task.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,8 +10,10 @@ use anyhow::Result;
 use nocturne_chain::{SignedTx, Tx, TxKind};
 use nocturne_crypto::{Identity, PaymentVoucher, StaticKey};
 use nocturne_tunnel::{serve_session, Receipt, RelayConfig};
-use nocturne_wire::{ReplayCache, SecureStream};
+use nocturne_wire::SecureStream;
 use tokio::net::TcpListener;
+
+use crate::wal::{retry_loop, Wal};
 
 /// Run a relay that submits claims to `rpc`.
 pub async fn run(
@@ -20,8 +23,10 @@ pub async fn run(
     price_per_mb: u64,
     rpc: String,
     require_voucher: bool,
+    wal_dir: PathBuf,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
+    let wal = Arc::new(Wal::new(wal_dir)?);
     tracing::info!(
         %listen,
         address = %identity.address(),
@@ -48,8 +53,14 @@ pub async fn run(
             .await
             .unwrap_or(0),
     ));
-    let replay = Arc::new(tokio::sync::Mutex::new(ReplayCache::new(600)));
+    let replay = nocturne_tunnel::relay::shared_replay();
     let settlement_lock = Arc::new(tokio::sync::Mutex::new(()));
+    tokio::spawn(retry_loop(
+        wal.clone(),
+        rpc.clone(),
+        settlement_lock.clone(),
+        Duration::from_secs(15),
+    ));
 
     loop {
         let (socket, peer) = listener.accept().await?;
@@ -71,6 +82,7 @@ pub async fn run(
         let rpc = rpc.clone();
         let nonce = nonce.clone();
         let settlement_lock = settlement_lock.clone();
+        let wal = wal.clone();
         tokio::spawn(async move {
             let server_config = nocturne_wire::ServerConfig {
                 identity: cfg.identity.clone(),
@@ -101,7 +113,7 @@ pub async fn run(
                         let channel = hex::encode(voucher.channel_id);
                         let amount = voucher.amount;
                         if let Err(e) =
-                            settle(&rpc, &identity, &nonce, &settlement_lock, voucher).await
+                            settle(&rpc, &identity, &nonce, &settlement_lock, &wal, voucher).await
                         {
                             tracing::warn!(error = %e, "channel settlement failed");
                         } else {
@@ -109,7 +121,7 @@ pub async fn run(
                         }
                     } else if let Some(receipt) = settlement.receipt {
                         if let Err(e) =
-                            claim(&rpc, &identity, &nonce, &settlement_lock, receipt).await
+                            claim(&rpc, &identity, &nonce, &settlement_lock, &wal, receipt).await
                         {
                             tracing::warn!(error = %e, "claim submission failed");
                         }
@@ -157,16 +169,15 @@ async fn claim(
     identity: &Identity,
     nonce: &AtomicU64,
     lock: &tokio::sync::Mutex<()>,
+    wal: &Wal,
     receipt: Receipt,
 ) -> Result<()> {
     let _guard = lock.lock().await;
-    let current = nonce.load(Ordering::SeqCst);
+    let current = nonce.fetch_add(1, Ordering::SeqCst);
     let fee = fee_for(rpc).await;
     let tx = Tx::new(current, fee, TxKind::ClaimRelay { receipt });
     let signed = SignedTx::sign(tx, identity);
-    crate::validator::submit_remote_tx(rpc, &signed).await?;
-    nonce.fetch_add(1, Ordering::SeqCst);
-    Ok(())
+    submit_or_queue(wal, rpc, &signed).await
 }
 
 async fn settle(
@@ -174,10 +185,11 @@ async fn settle(
     identity: &Identity,
     nonce: &AtomicU64,
     lock: &tokio::sync::Mutex<()>,
+    wal: &Wal,
     voucher: PaymentVoucher,
 ) -> Result<()> {
     let _guard = lock.lock().await;
-    let current = nonce.load(Ordering::SeqCst);
+    let current = nonce.fetch_add(1, Ordering::SeqCst);
     let fee = fee_for(rpc).await;
     let channel_id = voucher.channel_id;
     let tx = Tx::new(
@@ -189,7 +201,20 @@ async fn settle(
         },
     );
     let signed = SignedTx::sign(tx, identity);
-    crate::validator::submit_remote_tx(rpc, &signed).await?;
-    nonce.fetch_add(1, Ordering::SeqCst);
-    Ok(())
+    submit_or_queue(wal, rpc, &signed).await
+}
+
+/// Write before send; only remove the WAL entry after the node accepts it.
+async fn submit_or_queue(wal: &Wal, rpc: &str, signed: &SignedTx) -> Result<()> {
+    let path = wal.enqueue(signed).await?;
+    match crate::validator::submit_remote_tx(rpc, signed).await {
+        Ok(_) => {
+            wal.remove(&path).await?;
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!(tx = %signed.label(), %error, "queued relay transaction for retry");
+            Err(error)
+        }
+    }
 }

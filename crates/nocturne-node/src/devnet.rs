@@ -31,6 +31,8 @@ pub struct DevnetOptions {
     pub price_per_mb: u64,
     /// Require escrow-backed vouchers (Tier-2 mode).
     pub escrow: bool,
+    /// Relay region: Global, SG or EU.
+    pub region: Region,
     /// Optional bearer token for mutating RPC calls.
     pub rpc_token: Option<String>,
 }
@@ -128,6 +130,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
                 &client_identity,
                 &relay_identity,
                 opts.price_per_mb,
+                opts.region,
             )
             .await?,
         )
@@ -145,6 +148,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         opts.price_per_mb,
         rpc_url.clone(),
         opts.escrow,
+        opts.data_dir.join("relay-wal"),
     ));
     tokio::spawn(socks_node::run_with_http(
         opts.socks,
@@ -193,6 +197,7 @@ async fn open_channel(
     client: &Identity,
     relay: &Identity,
     price_per_mb: u64,
+    region: Region,
 ) -> Result<ChannelConfig> {
     let status: serde_json::Value = reqwest::get(format!("{rpc_url}/v1/status"))
         .await?
@@ -205,19 +210,13 @@ async fn open_channel(
     let nonce = validator::remote_nonce(rpc_url, &client.address().to_string())
         .await
         .unwrap_or(0);
-    let id = channel_id(
-        client.address(),
-        relay.address(),
-        nonce,
-        Region::Global,
-        deposit,
-    );
+    let id = channel_id(client.address(), relay.address(), nonce, region, deposit);
     let tx = Tx::new(
         nonce,
         base_fee.max(1),
         TxKind::OpenChannel {
             relay: relay.address(),
-            region: Region::Global,
+            region,
             deposit,
             duration_epochs: 1,
         },
@@ -271,7 +270,7 @@ async fn register_relay(
             capacity_mbps: 1_000,
             identity_key: relay.public_key(),
             static_key: static_key.public_key(),
-            region: nocturne_chain::Region::Global,
+            region: opts.region,
         },
     );
     let signed = SignedTx::sign(tx, relay);

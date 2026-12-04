@@ -24,10 +24,12 @@ FAIL=0
 SKIP=0
 DEVNET_PID=""
 ORIGIN_PID=""
+GENESIS_PID=""
 
 cleanup() {
   [ -n "$DEVNET_PID" ] && kill "$DEVNET_PID" 2>/dev/null
   [ -n "$ORIGIN_PID" ] && kill "$ORIGIN_PID" 2>/dev/null
+  [ -n "$GENESIS_PID" ] && kill "$GENESIS_PID" 2>/dev/null
   rm -rf "$DATA_DIR"
 }
 trap cleanup EXIT
@@ -112,8 +114,19 @@ BOOT_ADDRESS="$(grep -o 'address noct1[a-z0-9]*' "$LOG" | head -1 | awk '{print 
 BALANCE="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/account/$ADDRESS" | json "d['balance']")"
 [ "${BALANCE:-0}" -gt 0 ] && ok "client is funded ($BALANCE base units)" || bad "client balance" "$BALANCE"
 
-section "Token: boost"
+section "Relay registry and reputation"
 RELAY_ADDRESS="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['address']")"
+REGION="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['region']")"
+REPUTATION="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['reputation_score']")"
+[ "$REGION" = "global" ] && ok "relay advertises its region ($REGION)" || bad "relay region" "$REGION"
+[ "${REPUTATION:-0}" -gt 0 ] && ok "relay has a Tier-1 reputation score ($REPUTATION)" ||
+  bad "relay reputation" "$REPUTATION"
+EARNINGS="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/earnings/$RELAY_ADDRESS")"
+printf '%s' "$EARNINGS" | grep -q "$RELAY_ADDRESS" &&
+  ok "earnings endpoint returns on-chain settlement data" ||
+  bad "earnings endpoint" "$EARNINGS"
+
+section "Token: boost"
 BOOST="$(curl -s -X POST "http://127.0.0.1:$RPC_PORT/v1/tx/boost" \
   -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
   -d "{\"relay\":\"$RELAY_ADDRESS\",\"amount\":10000000000}")"
@@ -173,7 +186,7 @@ E_SOCKS=11081
 E_HTTP=18081
 ESCROW_DIR="$DATA_DIR/escrow"
 mkdir -p "$ESCROW_DIR"
-"$BIN" devnet --escrow --rpc "127.0.0.1:$E_RPC" --relay "127.0.0.1:$E_RELAY" \
+"$BIN" devnet --escrow --region sg --rpc "127.0.0.1:$E_RPC" --relay "127.0.0.1:$E_RELAY" \
   --socks "127.0.0.1:$E_SOCKS" --http "127.0.0.1:$E_HTTP" \
   --block-time 1 --data-dir "$ESCROW_DIR" >"$ESCROW_DIR/devnet.log" 2>&1 &
 DEVNET_PID=$!
@@ -192,6 +205,8 @@ else
     sleep 0.5
   done
   sleep 1
+  E_REGION="$(curl -s "http://127.0.0.1:$E_RPC/v1/relays" | json "d[0]['region']")"
+  [ "$E_REGION" = "SG" ] && ok "premium relay is routed as SG" || bad "premium relay region" "$E_REGION"
   CODE="$(curl -s -m 25 --socks5-hostname "127.0.0.1:$E_SOCKS" https://example.com -o /dev/null -w '%{http_code}')"
   [ "$CODE" = "200" ] && ok "escrow tunnel fetch" || bad "escrow tunnel fetch" "http=$CODE"
   sleep 4
@@ -204,6 +219,43 @@ else
   [ "${EARNED:-0}" -gt 0 ] &&
     ok "relay earns 85% of the settled voucher ($EARNED base units)" ||
     bad "relay earns 85% of the settled voucher" "earned=$EARNED"
+  E_ADDRESS="$(curl -s "http://127.0.0.1:$E_RPC/v1/relays" | json "d[0]['address']")"
+  EARNINGS="$(curl -s "http://127.0.0.1:$E_RPC/v1/earnings/$E_ADDRESS")"
+  printf '%s' "$EARNINGS" | grep -q '"settled":' &&
+    ok "earnings endpoint exposes the SG channel settlement" ||
+    bad "earnings endpoint exposes the SG channel" "$EARNINGS"
+fi
+
+section "Genesis bootstrap"
+GENESIS_DIR="$DATA_DIR/genesis"
+mkdir -p "$GENESIS_DIR"
+"$BIN" genesis --out "$GENESIS_DIR" --phrase "verify genesis phrase" \
+  --account validator --key-out "$GENESIS_DIR/validator.key" \
+  --balance 1000 --stake 50000 --timestamp 1700000000 >"$GENESIS_DIR/genesis.log" 2>&1
+if [ -f "$GENESIS_DIR/chain.bin" ] && [ -f "$GENESIS_DIR/validator.key" ]; then
+  "$BIN" node --data-dir "$GENESIS_DIR" --key "$(cat "$GENESIS_DIR/validator.key")" \
+    --rpc 127.0.0.1:18547 --block-time 2 >"$GENESIS_DIR/node.log" 2>&1 &
+  GENESIS_PID=$!
+  G_UP=""
+  for _ in $(seq 1 40); do
+    if curl -sf -m 1 "http://127.0.0.1:18547/v1/status" >/dev/null 2>&1; then G_UP=1; break; fi
+    sleep 0.25
+  done
+  if [ -n "$G_UP" ]; then
+    G_STATUS="$(curl -s "http://127.0.0.1:18547/v1/status")"
+    G_VALIDATORS="$(printf '%s' "$G_STATUS" | json "d['validators']")"
+    G_SUPPLY="$(printf '%s' "$G_STATUS" | json "d['total_supply']")"
+    [ "${G_VALIDATORS:-0}" -eq 1 ] && ok "bootstrapped chain starts with its validator" ||
+      bad "bootstrapped chain validator" "$G_STATUS"
+    [ "${G_SUPPLY:-0}" -gt 0 ] && ok "bootstrapped supply is non-zero ($G_SUPPLY base units)" ||
+      bad "bootstrapped supply" "$G_SUPPLY"
+  else
+    bad "bootstrapped node starts" "$(tail -3 "$GENESIS_DIR/node.log")"
+  fi
+  kill "$GENESIS_PID" 2>/dev/null
+  wait "$GENESIS_PID" 2>/dev/null
+else
+  bad "genesis command writes chain.bin and validator.key"
 fi
 
 section "Interface"

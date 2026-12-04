@@ -22,7 +22,7 @@ pub mod socks;
 use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
@@ -82,8 +82,17 @@ pub struct Snapshot {
     pub dropped: u64,
 }
 
+/// A TCP flow is identified by its full four-tuple, not just the destination
+/// port. Two clients connecting to the same host and port are distinct flows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlowKey {
+    src: (Ipv4Addr, u16),
+    dst: (Ipv4Addr, u16),
+}
+
 struct Flow {
     id: u64,
+    key: Option<FlowKey>,
     handle: SocketHandle,
     stream: Option<std::net::TcpStream>,
     to_proxy: VecDeque<u8>,
@@ -99,6 +108,21 @@ pub fn run<D: DeviceIo>(
     socks: SocketAddr,
     mtu: usize,
     stats: Arc<TunStats>,
+) -> io::Result<()> {
+    run_with_stop(device, socks, mtu, stats, Arc::new(AtomicBool::new(false)))
+}
+
+/// Run the stack until `stop` is set or the descriptor reports an error.
+///
+/// Android's `nativeStop` sets the flag, so the TUN thread exits promptly
+/// instead of waiting for the `VpnService` descriptor to be closed.
+#[allow(clippy::needless_range_loop)]
+pub fn run_with_stop<D: DeviceIo>(
+    device: D,
+    socks: SocketAddr,
+    mtu: usize,
+    stats: Arc<TunStats>,
+    stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let mtu = mtu.clamp(576, 9000);
     let mut tun = TunDevice::new(device, mtu);
@@ -142,20 +166,22 @@ pub fn run<D: DeviceIo>(
     let dns_handle = sockets.add(dns_socket);
 
     loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         // 1. Pull packets, and open a listener for every new SYN.
         tun.drain();
-        let mut wanted: Vec<(Ipv4Addr, u16)> = Vec::new();
+        let mut wanted: Vec<FlowKey> = Vec::new();
         for packet in tun.pending() {
-            if let Some(destination) = syn_destination(packet) {
-                let busy = flows
-                    .iter()
-                    .any(|flow| !flow.pending && flow_port(&sockets, flow) == Some(destination.1));
+            if let Some(key) = syn_tuple(packet) {
+                let busy = flows.iter().any(|flow| flow.key == Some(key));
                 if !busy {
-                    wanted.push(destination);
+                    wanted.push(key);
                 }
             }
         }
-        for (address, port) in wanted {
+        for key in wanted {
+            let (address, port) = key.dst;
             let mut socket = tcp::Socket::new(
                 tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
                 tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
@@ -173,6 +199,7 @@ pub fn run<D: DeviceIo>(
             let handle = sockets.add(socket);
             flows.push(Flow {
                 id: 0,
+                key: Some(key),
                 handle,
                 stream: None,
                 to_proxy: VecDeque::new(),
@@ -228,6 +255,14 @@ pub fn run<D: DeviceIo>(
                 next_id += 1;
                 flows[index].pending = false;
                 flows[index].id = id;
+                if let Some(local) = socket.local_endpoint() {
+                    let (IpAddress::Ipv4(remote_ip), IpAddress::Ipv4(local_ip)) =
+                        (remote.addr, local.addr);
+                    flows[index].key = Some(FlowKey {
+                        src: (Ipv4Addr::from(remote_ip.0), remote.port),
+                        dst: (Ipv4Addr::from(local_ip.0), local.port),
+                    });
+                }
                 stats.flows_opened.fetch_add(1, Ordering::Relaxed);
                 let target = SocksTarget {
                     host: remote.addr.to_string(),
@@ -344,15 +379,11 @@ pub fn run<D: DeviceIo>(
             .clamp(Duration::from_millis(1), Duration::from_millis(10));
         tun.wait(delay)?;
     }
+    Ok(())
 }
 
-fn flow_port(sockets: &SocketSet, flow: &Flow) -> Option<u16> {
-    let socket = sockets.get::<tcp::Socket>(flow.handle);
-    socket.local_endpoint().map(|endpoint| endpoint.port)
-}
-
-/// Return the destination of a fresh TCP SYN, if this packet is one.
-fn syn_destination(packet: &[u8]) -> Option<(Ipv4Addr, u16)> {
+/// Return the full four-tuple of a fresh TCP SYN, if this packet is one.
+fn syn_tuple(packet: &[u8]) -> Option<FlowKey> {
     let ipv4 = Ipv4Packet::new_checked(packet).ok()?;
     if ipv4.next_header() != smoltcp::wire::IpProtocol::Tcp {
         return None;
@@ -361,7 +392,16 @@ fn syn_destination(packet: &[u8]) -> Option<(Ipv4Addr, u16)> {
     if !tcp.syn() || tcp.ack() {
         return None;
     }
-    Some((ipv4.dst_addr().into(), tcp.dst_port()))
+    Some(FlowKey {
+        src: (ipv4.src_addr().into(), tcp.src_port()),
+        dst: (ipv4.dst_addr().into(), tcp.dst_port()),
+    })
+}
+
+/// Return the destination of a fresh TCP SYN, if this packet is one.
+#[cfg(test)]
+fn syn_destination(packet: &[u8]) -> Option<(Ipv4Addr, u16)> {
+    syn_tuple(packet).map(|key| key.dst)
 }
 
 #[cfg(test)]
@@ -431,6 +471,34 @@ mod tests {
         packet[0] = 0x45;
         packet[9] = 17;
         assert_eq!(syn_destination(&packet), None);
+    }
+
+    #[test]
+    fn flows_are_keyed_by_the_full_four_tuple() {
+        let first = syn_tuple(&syn_packet((10, 0, 0, 5), 40_000, 443)).unwrap();
+        let second = syn_tuple(&syn_packet((10, 0, 0, 5), 40_001, 443)).unwrap();
+        assert_eq!(first.dst, second.dst);
+        assert_ne!(first.src, second.src);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn run_with_stop_exits_promptly() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(TunStats::default());
+        let thread_stop = stop.clone();
+        let handle = thread::spawn(move || {
+            run_with_stop(
+                ScriptedDevice::new(),
+                "127.0.0.1:9".parse().unwrap(),
+                DEFAULT_MTU,
+                stats,
+                thread_stop,
+            )
+        });
+        thread::sleep(Duration::from_millis(30));
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap().expect("the TUN loop exits cleanly");
     }
 
     #[test]

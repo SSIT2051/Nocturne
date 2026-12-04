@@ -41,7 +41,8 @@ it actually used.
 | Base fee | burned, rises when the last block is more than 50% full |
 | Priority fee | paid to the proposer |
 
-`MAX_SUPPLY` is a hard cap on circulating supply, not on gross minted tokens:
+`MAX_SUPPLY` is a `u128` hard cap on circulating supply, not on gross minted
+tokens:
 `circulating = total_minted - total_burned`. The chain tracks both counters and
 `/v1/status` exposes `total_minted`, `total_burned`, `circulating_supply` and
 `mintable_headroom`, so the cap cannot be exceeded even if the emission
@@ -115,10 +116,19 @@ Relays advertise a region: `global`, `SG` or `EU`. Premium regions require
 a relay that advertises the matching region.
 
 Validators submit `RecordProbe` transactions with a measured round-trip time.
-A relay that misses the 250 ms threshold for the epoch gets an uptime
-multiplier of zero and earns no epoch emission, even if it carried bytes. The
-full BGP/ASN and signed latency-proof system is described in
-[`depin-upgrade.md`](depin-upgrade.md); the on-chain hook is live today.
+A probe is provisional for 20 blocks. During that window another validator can
+submit `ChallengeProbe` with its own measurement; a challenge that is still
+above the 250 ms threshold slashes 5% of the reporter's stake, burns half and
+pays the challenger the other half. The relay's uptime multiplier becomes zero
+and its reputation falls. A healthy probe raises reputation and, once the
+window closes, sets the uptime multiplier to 100.
+
+The relay's Tier-1 `ReputationScore` starts at 500, rises by 10 for each
+successful claim or healthy probe, and falls by 100 for a failed or challenged
+probe. It is clamped to 0..=1000. Selection weight is `50% + score/20`, so a
+fresh relay starts at 75% and a perfect relay reaches 100%; the uptime
+multiplier then applies on top. The full design is described in
+[`depin-upgrade.md`](depin-upgrade.md).
 
 ## Boosting: demand with skin in the game
 

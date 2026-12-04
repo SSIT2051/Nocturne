@@ -75,6 +75,7 @@ async fn body(engine: &mut Engine) {
         endpoint: relay_addr.to_string(),
         price_per_mb: 1_000,
         capacity_mbps: 100,
+        region: "global".into(),
         identity_key: hex::encode(identity.public_key()),
         static_key: hex::encode(static_key.public_key()),
     };

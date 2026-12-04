@@ -321,7 +321,7 @@ impl Chain {
         if total == 0 {
             return;
         }
-        let mut tally: BTreeMap<[u8; 32], u64> = BTreeMap::new();
+        let mut tally: BTreeMap<[u8; 32], u128> = BTreeMap::new();
         for ((vote_height, _), vote) in self.votes.iter() {
             if *vote_height != height {
                 continue;
@@ -332,7 +332,7 @@ impl Chain {
                 .map(|a| a.stake)
                 .unwrap_or(0);
             let entry = tally.entry(vote.block_hash).or_insert(0);
-            *entry = entry.saturating_add(stake);
+            *entry = entry.saturating_add(stake as u128);
         }
         if let Some((_, stake)) = tally.iter().max_by_key(|(_, stake)| **stake) {
             if stake.saturating_mul(3) >= total.saturating_mul(2) && height > self.finalized_height
@@ -346,8 +346,8 @@ impl Chain {
         if let Some(account) = self.state.accounts.get_mut(address) {
             let staked = account.stake;
             account.stake = 0;
-            self.state.burned = self.state.burned.saturating_add(staked);
-            self.state.total_staked = self.state.total_staked.saturating_sub(staked);
+            self.state.burned = self.state.burned.saturating_add(staked as u128);
+            self.state.total_staked = self.state.total_staked.saturating_sub(staked as u128);
         }
         self.slashed.insert(*address, self.state.height);
     }

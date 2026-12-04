@@ -67,8 +67,9 @@ pub const DECIMALS: u32 = 8;
 /// Smallest unit in one whole token.
 pub const UNITS_PER_TOKEN: u64 = 100_000_000;
 
-/// Hard supply cap: 100,000,000 NOCT.
-pub const MAX_SUPPLY: u64 = 100_000_000 * UNITS_PER_TOKEN;
+/// Hard supply cap: 100,000,000 NOCT. Supply counters are u128 so a
+/// near-cap epoch emission or a future decimal change cannot overflow.
+pub const MAX_SUPPLY: u128 = 100_000_000 * UNITS_PER_TOKEN as u128;
 /// Reward for the first block, halving every [`HALVING_INTERVAL`] blocks.
 pub const INITIAL_BLOCK_REWARD: u64 = 50 * UNITS_PER_TOKEN;
 /// Blocks between reward halvings.
@@ -216,21 +217,28 @@ pub const RELAY_SLASH_BURN_PCT: u64 = 50;
 /// Longest escrow channel a client may open, in epochs.
 pub const MAX_CHANNEL_EPOCHS: u64 = 365;
 
+/// Blocks a geo probe can be challenged before it is finalised.
+pub const GEO_PROBE_CHALLENGE_BLOCKS: u64 = 20;
+/// Share of a validator's stake slashed when a geo probe is proven false.
+pub const GEO_PROBE_SLASH_PCT: u64 = 5;
+
 /// Decaying ceiling for epoch `epoch`.
-pub fn epoch_emission_cap(epoch: u64) -> u64 {
+pub fn epoch_emission_cap(epoch: u64) -> u128 {
     let halvings = epoch / EPOCH_HALVING_EPOCHS;
     if halvings >= 64 {
         0
     } else {
-        EPOCH_EMISSION_BASE >> halvings
+        (EPOCH_EMISSION_BASE >> halvings) as u128
     }
 }
 
 /// Emission for `epoch`, indexed by the verified burn of the previous epoch.
-pub fn epoch_emission(epoch: u64, previous_burn: u64) -> u64 {
+pub fn epoch_emission(epoch: u64, previous_burn: u64) -> u128 {
     let cap = epoch_emission_cap(epoch);
-    let dynamic = (previous_burn as u128 * EPOCH_EMISSION_ALPHA_PCT as u128 / 100) as u64;
-    EPOCH_EMISSION_MIN.saturating_add(dynamic).min(cap)
+    let dynamic = previous_burn as u128 * EPOCH_EMISSION_ALPHA_PCT as u128 / 100;
+    (EPOCH_EMISSION_MIN as u128)
+        .saturating_add(dynamic)
+        .min(cap)
 }
 
 #[cfg(test)]
@@ -248,15 +256,18 @@ mod tests {
 
     #[test]
     fn epoch_emission_halves_and_is_bounded() {
-        assert_eq!(epoch_emission_cap(0), EPOCH_EMISSION_BASE);
+        assert_eq!(epoch_emission_cap(0), EPOCH_EMISSION_BASE as u128);
         assert_eq!(
             epoch_emission_cap(EPOCH_HALVING_EPOCHS),
-            EPOCH_EMISSION_BASE / 2
+            (EPOCH_EMISSION_BASE / 2) as u128
         );
-        assert_eq!(epoch_emission(0, 0), EPOCH_EMISSION_MIN);
-        assert!(epoch_emission(0, u64::MAX) <= EPOCH_EMISSION_BASE);
+        assert_eq!(epoch_emission(0, 0), EPOCH_EMISSION_MIN as u128);
+        assert!(epoch_emission(0, u64::MAX) <= EPOCH_EMISSION_BASE as u128);
         // A burn equal to the cap unlocks 1.25x, clipped at the cap.
-        assert_eq!(epoch_emission(0, EPOCH_EMISSION_BASE), EPOCH_EMISSION_BASE);
+        assert_eq!(
+            epoch_emission(0, EPOCH_EMISSION_BASE),
+            EPOCH_EMISSION_BASE as u128
+        );
     }
 
     #[test]

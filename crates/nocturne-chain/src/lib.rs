@@ -31,7 +31,9 @@ pub use error::ChainError;
 pub use nocturne_tunnel::Receipt;
 pub use params::{
     block_reward, epoch_emission, epoch_emission_cap, epoch_of, Region, CHAIN_ID, EPOCH_BLOCKS,
-    MAX_SUPPLY, MIN_RELAY_STAKE, PREMIUM_RELAY_STAKE, UNITS_PER_TOKEN,
+    MAX_SUPPLY, MIN_RELAY_STAKE, MIN_VALIDATOR_STAKE, PREMIUM_RELAY_STAKE, UNITS_PER_TOKEN,
 };
-pub use state::{channel_id, Account, EscrowChannel, RelayInfo, State};
+pub use state::{
+    channel_id, Account, EscrowChannel, ProbeRecord, RelayInfo, ReputationScore, State,
+};
 pub use tx::{FraudProof, SignedTx, Tx, TxKind};

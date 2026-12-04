@@ -15,6 +15,17 @@ type TauriInternals = {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 };
 
+type Telemetry = {
+  running: boolean;
+  address?: string | null;
+  socks?: string;
+  bytesUp: number;
+  bytesDown: number;
+  sessions: number;
+  startedAt: number;
+  lastReceiptAt: number;
+};
+
 type ConnectionApi = {
   state: ConnectionState;
   stats: SessionStats;
@@ -38,11 +49,8 @@ const ZERO: SessionStats = {
 function seededSamples(): Sample[] {
   return Array.from({ length: 64 }, (_, index) => ({
     t: index,
-    down:
-      420_000 +
-      Math.sin(index / 5.2) * 190_000 +
-      Math.cos(index / 2.1) * 70_000,
-    up: 96_000 + Math.sin(index / 7.4) * 42_000 + Math.cos(index / 3.3) * 18_000,
+    down: 0,
+    up: 0,
   }));
 }
 
@@ -65,6 +73,11 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   const [isDesktop, setIsDesktop] = useState(false);
   const [preferredRelay, setPreferredRelayState] = useState<string | null>(null);
   const statsRef = useRef<SessionStats>(ZERO);
+  const lastTelemetry = useRef<{
+    up: number;
+    down: number;
+    at: number;
+  } | null>(null);
 
   useEffect(() => {
     setIsDesktop(tauri() !== null);
@@ -74,14 +87,67 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     if (state !== "connected") return;
+    const bridge = tauri();
+
+    if (bridge?.invoke) {
+      const invoke = bridge.invoke;
+      let cancelled = false;
+      const poll = async () => {
+        let telemetry: Telemetry | null = null;
+        try {
+          telemetry = (await invoke("tunnel_status")) as Telemetry;
+        } catch {
+          return;
+        }
+        if (cancelled || !telemetry) return;
+        const now = Date.now();
+        const previous = lastTelemetry.current;
+        const elapsed = previous ? Math.max(1, (now - previous.at) / 1000) : 1;
+        const down = previous
+          ? Math.max(0, (telemetry.bytesDown - previous.down) / elapsed)
+          : 0;
+        const up = previous
+          ? Math.max(0, (telemetry.bytesUp - previous.up) / elapsed)
+          : 0;
+        lastTelemetry.current = {
+          up: telemetry.bytesUp,
+          down: telemetry.bytesDown,
+          at: now,
+        };
+        const next: SessionStats = {
+          down,
+          up,
+          latency: 0,
+          uptime: telemetry.startedAt
+            ? Math.max(0, Math.floor(now / 1000) - telemetry.startedAt)
+            : 0,
+          totalDown: telemetry.bytesDown,
+          totalUp: telemetry.bytesUp,
+        };
+        statsRef.current = next;
+        setStats(next);
+        setSamples((current) => [
+          ...current.slice(-63),
+          { t: now, down, up },
+        ]);
+        if (!telemetry.running) setState("disconnected");
+      };
+      poll();
+      const timer = setInterval(poll, 1000);
+      return () => {
+        cancelled = true;
+        clearInterval(timer);
+      };
+    }
+
+    // Browser preview: no desktop agent can open a TCP tunnel, so show a
+    // clearly labelled sample instead of pretending these are real bytes.
     const timer = setInterval(() => {
       const previous = statsRef.current;
       const next: SessionStats = {
         down: clamp(previous.down * 0.82 + Math.random() * 780_000, 90_000, 2_600_000),
         up: clamp(previous.up * 0.82 + Math.random() * 210_000, 24_000, 640_000),
-        latency: Math.round(
-          clamp(previous.latency + (Math.random() - 0.5) * 5, 11, 88)
-        ),
+        latency: Math.round(clamp(previous.latency + (Math.random() - 0.5) * 5, 11, 88)),
         uptime: previous.uptime + 1,
         totalDown: previous.totalDown + previous.down,
         totalUp: previous.totalUp + previous.up,
@@ -100,15 +166,21 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     if (state !== "disconnected") return;
     setState("connecting");
     const bridge = tauri();
-    try {
-      if (bridge?.invoke) {
+    if (bridge?.invoke) {
+      try {
         await bridge.invoke("start_tunnel", {
           relay: preferredRelay ?? undefined,
         });
+        lastTelemetry.current = null;
+        statsRef.current = { ...ZERO };
+        setStats(statsRef.current);
+        setState("connected");
+      } catch {
+        setState("disconnected");
       }
-    } catch {
-      // The desktop bridge is optional; the preview continues regardless.
+      return;
     }
+    // Preview mode: there is no local agent to open a tunnel.
     setTimeout(() => {
       statsRef.current = { ...ZERO, latency: 24 };
       setStats(statsRef.current);
@@ -124,6 +196,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // ignore bridge errors on shutdown
     }
+    lastTelemetry.current = null;
     statsRef.current = ZERO;
     setStats(ZERO);
     setState("disconnected");

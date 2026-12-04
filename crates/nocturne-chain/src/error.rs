@@ -91,4 +91,14 @@ pub enum ChainError {
     BadFraudProof(String),
     #[error("relay region does not match the channel")]
     RegionMismatch,
+    #[error("a geo probe for this relay and epoch already exists")]
+    ProbeAlreadyRecorded,
+    #[error("no geo probe for this relay and epoch")]
+    ProbeNotFound,
+    #[error("the geo probe challenge window is closed")]
+    ProbeWindowClosed,
+    #[error("a probe cannot be challenged by its own reporter")]
+    ProbeReporterConflict,
+    #[error("the challenge does not prove an unhealthy probe")]
+    BadProbeChallenge,
 }

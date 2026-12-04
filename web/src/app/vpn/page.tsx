@@ -71,7 +71,7 @@ export default function VpnPage() {
                   <Gauge size={11} /> Latency
                 </div>
                 <div className="mt-1.5 font-mono text-[15px] tabular-nums">
-                  {connected ? `${stats.latency} ms` : "—"}
+                  {connected && stats.latency > 0 ? `${stats.latency} ms` : "—"}
                 </div>
               </div>
               <div className="rounded-md border border-fg/[0.06] bg-fg/[0.02] p-3">

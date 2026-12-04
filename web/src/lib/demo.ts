@@ -49,6 +49,7 @@ export function demoRelays(): Relay[] {
     endpoint: relay.endpoint,
     price_per_mb: relay.price,
     capacity_mbps: relay.capacity,
+    region: relay.country === "SG" ? "SG" : relay.country === "DE" || relay.country === "NL" || relay.country === "IS" ? "EU" : "global",
     earned: Math.floor(noise(index * 91 + 3) * 420_000 * 100_000_000),
     registered_at: DEMO_NOW - 86_400 * (index + 3),
   }));

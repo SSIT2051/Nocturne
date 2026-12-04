@@ -104,9 +104,9 @@ pub fn genesis(accounts: &[GenesisAccount], timestamp: u64) -> (State, Block) {
         );
         state.total_supply = state
             .total_supply
-            .saturating_add(account.balance)
-            .saturating_add(account.stake);
-        state.total_staked = state.total_staked.saturating_add(account.stake);
+            .saturating_add(account.balance as u128)
+            .saturating_add(account.stake as u128);
+        state.total_staked = state.total_staked.saturating_add(account.stake as u128);
     }
 
     let header = BlockHeader {

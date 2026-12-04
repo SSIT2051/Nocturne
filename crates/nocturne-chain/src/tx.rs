@@ -68,6 +68,12 @@ pub enum TxKind {
         rtt_ms: u32,
         epoch: u64,
     },
+    /// Challenge a geo probe during its challenge window.
+    ChallengeProbe {
+        relay: Address,
+        epoch: u64,
+        observed_rtt_ms: u32,
+    },
 }
 
 /// Two relay acknowledgements for the same channel and sequence but different

@@ -38,7 +38,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/relays", get(relays))
         .route("/v1/identity/derive", post(derive_identity))
         .route("/v1/market", get(market))
+        .route("/v1/earnings/:address", get(earnings))
         .route("/v1/auth/unlock", post(unlock))
+        .route("/v1/auth/challenge", get(auth_challenge))
+        .route("/v1/auth/verify", post(auth_verify))
         .route("/v1/auth/session", get(session))
         .route("/v1/auth/lock", post(lock))
         .route("/v1/tx/boost", post(boost_tx))
@@ -88,14 +91,14 @@ struct StatusResponse {
     finalized_height: u64,
     head_hash: String,
     state_root: String,
-    total_supply: u64,
-    total_minted: u64,
-    total_burned: u64,
-    circulating_supply: u64,
-    mintable_headroom: u64,
-    total_staked: u64,
-    reward_pool: u64,
-    burned: u64,
+    total_supply: u128,
+    total_minted: u128,
+    total_burned: u128,
+    circulating_supply: u128,
+    mintable_headroom: u128,
+    total_staked: u128,
+    reward_pool: u128,
+    burned: u128,
     validators: usize,
     relays: usize,
     channels: usize,
@@ -105,9 +108,9 @@ struct StatusResponse {
     emission_pct: u64,
     epoch: u64,
     epoch_burn: u64,
-    epoch_emission: u64,
+    epoch_emission: u128,
     epoch_bytes: u64,
-    max_supply: u64,
+    max_supply: u128,
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse> {
@@ -298,12 +301,18 @@ struct RelayResponse {
     endpoint: String,
     price_per_mb: u64,
     capacity_mbps: u32,
+    region: String,
     identity_key: String,
     static_key: String,
     earned: u64,
     registered_at: u64,
     boosted: u64,
     boost_multiplier_pct: u64,
+    reputation_score: u64,
+    reputation_samples: u64,
+    reputation_weight_pct: u64,
+    uptime_sla_multiplier: u64,
+    last_probe_epoch: u64,
 }
 
 async fn relays(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RelayResponse>> {
@@ -317,15 +326,102 @@ async fn relays(State(state): State<Arc<AppState>>) -> ApiResult<Vec<RelayRespon
             endpoint: relay.endpoint.clone(),
             price_per_mb: relay.price_per_mb,
             capacity_mbps: relay.capacity_mbps,
+            region: relay.region.label().to_string(),
             identity_key: hex::encode(relay.identity_key),
             static_key: hex::encode(relay.static_key),
             earned: relay.earned,
             registered_at: relay.registered_at,
             boosted: chain.state.boosted(address),
             boost_multiplier_pct: chain.state.boost_multiplier_of(address),
+            reputation_score: relay.reputation.score,
+            reputation_samples: relay.reputation.samples,
+            reputation_weight_pct: relay.reputation.weight_pct(),
+            uptime_sla_multiplier: relay.uptime_sla_multiplier,
+            last_probe_epoch: relay.last_probe_epoch,
         })
         .collect();
     Ok(Json(out))
+}
+
+#[derive(Serialize)]
+struct EarningsChannel {
+    id: String,
+    region: String,
+    deposit: u64,
+    settled: u64,
+    last_seq: u64,
+    expiry_epoch: u64,
+    closed: bool,
+}
+
+#[derive(Serialize)]
+struct EarningsResponse {
+    address: String,
+    balance: u64,
+    stake: u64,
+    earned: u64,
+    claimed_this_epoch: u64,
+    epoch: u64,
+    reward_pool: u128,
+    reputation_score: u64,
+    reputation_samples: u64,
+    reputation_weight_pct: u64,
+    boosts: u64,
+    bids: u32,
+    channels: Vec<EarningsChannel>,
+}
+
+async fn earnings(
+    State(state): State<Arc<AppState>>,
+    Path(address): Path<String>,
+) -> ApiResult<EarningsResponse> {
+    let parsed: nocturne_crypto::Address = address
+        .parse()
+        .map_err(|_| bad_request("invalid address"))?;
+    let chain = state.chain.read().await;
+    let account = chain.state.account(&parsed).cloned().unwrap_or_default();
+    let relay = chain.state.relays.get(&parsed);
+    let epoch = nocturne_chain::epoch_of(chain.height());
+    let channels = chain
+        .state
+        .channels
+        .values()
+        .filter(|channel| channel.relay == parsed)
+        .map(|channel| EarningsChannel {
+            id: hex::encode(channel.id),
+            region: channel.region.label().to_string(),
+            deposit: channel.deposit,
+            settled: channel.settled,
+            last_seq: channel.last_seq,
+            expiry_epoch: channel.expiry_epoch,
+            closed: channel.closed,
+        })
+        .collect();
+    Ok(Json(EarningsResponse {
+        address: parsed.to_string(),
+        balance: account.balance,
+        stake: account.stake,
+        earned: relay.map(|relay| relay.earned).unwrap_or(0),
+        claimed_this_epoch: relay
+            .filter(|relay| relay.epoch == epoch)
+            .map(|relay| relay.claimed_this_epoch)
+            .unwrap_or(0),
+        epoch,
+        reward_pool: chain.state.reward_pool,
+        reputation_score: relay.map(|relay| relay.reputation.score).unwrap_or(0),
+        reputation_samples: relay.map(|relay| relay.reputation.samples).unwrap_or(0),
+        reputation_weight_pct: relay
+            .map(|relay| relay.reputation.weight_pct())
+            .unwrap_or(0),
+        boosts: chain.state.boosted(&parsed),
+        bids: chain
+            .state
+            .bids
+            .values()
+            .filter(|bid| bid.relay == parsed)
+            .count() as u32,
+        channels,
+    }))
 }
 
 #[derive(Serialize)]
@@ -371,6 +467,63 @@ struct UnlockResponse {
     token: String,
     address: String,
     expires_at: u64,
+    can_sign: bool,
+}
+
+#[derive(Serialize)]
+struct ChallengeResponse {
+    challenge: String,
+    expires_at: u64,
+}
+
+#[derive(Deserialize)]
+struct VerifyRequest {
+    address: String,
+    public_key: String,
+    challenge: String,
+    signature: String,
+}
+
+#[derive(Serialize)]
+struct VerifyResponse {
+    token: String,
+    address: String,
+    expires_at: u64,
+    can_sign: bool,
+}
+
+async fn auth_challenge(State(state): State<Arc<AppState>>) -> ApiResult<ChallengeResponse> {
+    let (challenge, expires_at) = state.sessions.issue_challenge();
+    Ok(Json(ChallengeResponse {
+        challenge,
+        expires_at,
+    }))
+}
+
+/// Decentralized auth: the client proves key ownership without sending a
+/// phrase. The resulting session is read-only because the node never holds
+/// the signing key.
+async fn auth_verify(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(request): Json<VerifyRequest>,
+) -> ApiResult<VerifyResponse> {
+    rate_limit(&state, addr.ip())?;
+    let (token, session) = state
+        .sessions
+        .verify_challenge(
+            &request.address,
+            &request.public_key,
+            &request.challenge,
+            &request.signature,
+        )
+        .map_err(bad_request)?;
+    Ok(Json(VerifyResponse {
+        token,
+        address: session.address,
+        expires_at: session.expires_at,
+        can_sign: session.can_sign,
+    }))
 }
 
 fn bearer(headers: &HeaderMap) -> Option<String> {
@@ -402,6 +555,7 @@ async fn unlock(
         token,
         address: session.address,
         expires_at: session.expires_at,
+        can_sign: session.can_sign,
     }))
 }
 
@@ -473,10 +627,10 @@ async fn submit_as_session(
 ) -> ApiResult<Value> {
     authorize(&state, headers)?;
     let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
-    let identity = state
-        .sessions
-        .identity(&token)
-        .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
+    let identity = state.sessions.identity(&token).ok_or((
+        StatusCode::UNAUTHORIZED,
+        "this is a read-only session; sign the transaction client-side".into(),
+    ))?;
     let address = identity.address();
     let (nonce, fee) = {
         let chain = state.chain.read().await;

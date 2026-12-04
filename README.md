@@ -49,10 +49,10 @@ incentive for exits. Nocturne tries a third position:
 | --- | --- |
 | Wire protocol: handshake, framing, receipts | Working, unit and integration tested |
 | Tunnel: relay, SOCKS5 client front end, DNS policy | Working, end-to-end tested |
-| Ledger: accounts, staking, relay registry, rewards, finality, slashing | Working, 20 tests |
+| Ledger: accounts, staking, relay registry, rewards, reputation, finality, slashing | Working, 40 tests |
 | Node: HTTP RPC, proposer and voter loops, devnet orchestrator | Working |
 | Wallet CLI: balance, transfer, stake, register relay, claim | Working |
-| Web interface (Next.js, four routes, live RPC) | Working |
+| Web interface (Next.js, live RPC, real earnings view) | Working |
 | Browser extension (MV3, SOCKS5 switch) | Working, needs a local node |
 | Desktop shell (Tauri 2) | Code complete, needs Tauri system deps |
 | WASM crypto core | Builds for `wasm32-unknown-unknown` |
@@ -65,10 +65,15 @@ incentive for exits. Nocturne tries a third position:
 # 1. Build
 cargo build --release
 
-# 2. Start a complete local network:
+# 2. Bootstrap a real chain, or start a complete local network:
 
 #    three validators, one relay, one SOCKS5 front end, one RPC endpoint.
 ./target/release/nocturne devnet
+#    or, for a persistent single-validator network:
+./target/release/nocturne genesis --out ./data/genesis \
+  --phrase "your four word phrase" --key-out ./data/genesis/validator.key
+./target/release/nocturne node --data-dir ./data/genesis \
+  --key "$(cat ./data/genesis/validator.key)"
 
 # 3. In another terminal, browse through it.
 curl --socks5-hostname 127.0.0.1:1080 https://example.com
@@ -106,7 +111,7 @@ nocturne node --key <seed> --data-dir ./data/node
 # An exit relay, advertising itself on chain
 nocturne wallet register-relay \
   --key <relay-seed> --rpc http://127.0.0.1:8545 \
-  --endpoint 203.0.113.10:9000 --price-per-mb 1000 --capacity-mbps 200
+  --endpoint 203.0.113.10:9000 --price-per-mb 1000 --capacity-mbps 200 --region eu
 nocturne relay --key <relay-seed> --listen 0.0.0.0:9000 --price-per-mb 1000
 
 # A client front end pinned to that relay's keys
@@ -216,7 +221,7 @@ docs/                protocol, threat model, tokenomics
 ## Development
 
 ```bash
-cargo test --workspace          # 118 tests
+cargo test --workspace --exclude nocturne-desktop   # 155 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
@@ -289,10 +294,13 @@ latest voucher on chain; the devnet log prints the channel id and the
 settlement amount. `--rpc-token` (or `NOCTURNE_RPC_TOKEN`) gates every mutating
 RPC call behind a bearer token when the node is exposed beyond loopback.
 
-Relays advertise `global`, `SG` or `EU`. A client that asks for a premium region
-can only open a channel to a relay advertising that region. Validators can
-submit `RecordProbe` transactions; a relay above the 250 ms latency threshold
-earns no epoch emission.
+Relays advertise `global`, `SG` or `EU` (the devnet and wallet accept
+`--region sg` or `--region eu`). A client that asks for a premium region can
+only open a channel to a relay advertising that region. Validators submit
+`RecordProbe` transactions; a provisional probe can be challenged for 20
+blocks, a false reporter is slashed, and a relay above the 250 ms latency
+threshold earns no epoch emission. Claims and settlements are written to a
+durable WAL before submission and retried after an RPC outage.
 
 ## Boosting and the market
 
@@ -311,7 +319,10 @@ Two things make the token do work rather than sit in a wallet:
 
 `POST /v1/auth/unlock` takes four words, derives the key on the local node and
 returns an hour long token. The browser tab holds the token, never the key, and
-`/v1/tx/boost` and `/v1/tx/bid` sign on the user's behalf.
+`/v1/tx/boost` and `/v1/tx/bid` sign on the user's behalf. For decentralized
+auth, `GET /v1/auth/challenge` plus `POST /v1/auth/verify` lets a client prove
+key ownership with a signature; the resulting token is read-only because the
+node never holds the signing key.
 
 ## Status
 

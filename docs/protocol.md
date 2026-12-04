@@ -160,9 +160,16 @@ Self-dealing is negative-sum by construction: a relay that pays itself loses
 `Region` is `Global`, `SG` or `EU`. `RegisterRelay` carries it. `Global` relays
 require 2,500 NOCT stake; `SG` and `EU` require 5,000 NOCT. A client that opens
 an `SG` or `EU` channel can only target a relay advertising that region.
-`RecordProbe { relay, region, rtt_ms, epoch }` is submitted by a validator; a
-relay whose measured round trip is above 250 ms gets an uptime multiplier of
-zero for that epoch and earns no epoch emission.
+`RecordProbe { relay, region, rtt_ms, epoch }` is submitted by a validator. It
+is provisional for 20 blocks. `ChallengeProbe { relay, epoch,
+observed_rtt_ms }` is submitted by a different validator with a slower
+measurement; it slashes 5% of the reporter's stake, zeroes the relay's uptime
+multiplier and lowers its reputation. A probe that survives the window raises
+reputation and sets the multiplier to 100.
+
+The relay's `ReputationScore` starts at 500. A successful claim or healthy
+probe adds 10; a failed or challenged probe subtracts 100. The score is clamped
+to 0..=1000 and selection weight is `50% + score/20`.
 
 ## Transactions
 
@@ -190,9 +197,35 @@ Transaction kinds:
 | `CloseChannel` | refund the unspent channel deposit |
 | `SlashRelay` | prove relay equivocation and slash its stake |
 | `RecordProbe` | validator geo/latency attestation |
+| `ChallengeProbe` | challenge a provisional probe and slash a false reporter |
 
 `RegisterRelay` requires `identity_key` to derive the sender address. A relay
 therefore cannot advertise a key it does not control.
+
+## Auth and read APIs
+
+`POST /v1/auth/unlock` derives a key from a phrase on the node and returns a
+one-hour token. `GET /v1/auth/challenge` and `POST /v1/auth/verify` implement
+decentralized auth: the client signs `nocturne/auth:<challenge>` with its own
+key, sends only the address, public key and signature, and receives a
+read-only token. A challenge is single use and expires after 60 seconds.
+`GET /v1/earnings/:address` returns balance, stake, lifetime relay earnings,
+the current epoch, the reward pool, reputation and every escrow channel for
+that address.
+
+## Durable settlement
+
+The relay writes every claim and settlement to a WAL before submitting it. A
+successful RPC call removes the entry; an outage leaves it in place and a
+background loop retries with the same signed transaction. Nonces are allocated
+under the same settlement mutex, so retries cannot race a new claim.
+
+## Bootstrap
+
+`nocturne genesis --out DIR --phrase ... --account validator --stake 50000`
+writes a genesis `chain.bin` and an optional validator key. `nocturne node
+--data-dir DIR --key <seed>` starts from that file; there is no implicit
+devnet genesis on a public deployment.
 
 ## Emission and fees
 

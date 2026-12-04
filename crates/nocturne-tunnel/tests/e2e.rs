@@ -85,10 +85,11 @@ async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunne
             let cfg = cfg.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let mut replay = ReplayCache::new(600);
-                let Ok(secure) =
+                let accepted = {
+                    let mut replay = cfg.replay.lock().await;
                     SecureStream::accept(socket, &server_config(&cfg), &mut replay).await
-                else {
+                };
+                let Ok(secure) = accepted else {
                     return;
                 };
                 if let Ok(settlement) = serve_session(secure, &cfg).await {
@@ -378,5 +379,94 @@ async fn bypassed_host_is_dialled_directly() {
             .await
             .is_err(),
         "a bypassed flow must not reach the relay"
+    );
+}
+
+/// A malicious relay bills more bytes than it carried. The client must refuse
+/// the receipt instead of countersigning it.
+#[tokio::test]
+async fn client_rejects_an_inflated_receipt() {
+    use futures::StreamExt;
+    use nocturne_tunnel::frame::{channel, recv_frame, send_frame, TunnelFrame};
+    use nocturne_tunnel::Session;
+
+    let relay_id = Identity::generate();
+    let relay_static = StaticKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+
+    let server_id = relay_id.clone();
+    let server_static = relay_static.clone();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut replay = ReplayCache::new(600);
+        let secure = SecureStream::accept(
+            socket,
+            &nocturne_wire::ServerConfig {
+                identity: server_id.clone(),
+                static_key: server_static,
+            },
+            &mut replay,
+        )
+        .await
+        .unwrap();
+        let session = secure.session().clone();
+        let (mut sink, mut source) = channel(secure).split();
+        assert!(matches!(
+            recv_frame(&mut source).await.unwrap(),
+            Some(TunnelFrame::Connect { .. })
+        ));
+        send_frame(&mut sink, &TunnelFrame::Ok).await.unwrap();
+
+        let mut bytes = 0u64;
+        loop {
+            match recv_frame(&mut source).await.unwrap() {
+                Some(TunnelFrame::Data(data)) => bytes += data.len() as u64,
+                Some(TunnelFrame::Eof) | None => break,
+                _ => {}
+            }
+        }
+        send_frame(&mut sink, &TunnelFrame::Eof).await.unwrap();
+
+        let mut receipt = nocturne_tunnel::Receipt {
+            version: nocturne_tunnel::receipt::RECEIPT_VERSION,
+            relay: server_id.address(),
+            client: session.peer_address,
+            relay_pubkey: server_id.public_key(),
+            client_pubkey: session.peer_identity,
+            session_id: session.session_id,
+            epoch: 0,
+            bytes_up: bytes + 2 * 1_048_576,
+            bytes_down: 0,
+            price_per_mb: 1_000,
+            issued_at: 1,
+            relay_sig: [0u8; 64],
+            client_sig: [0u8; 64],
+        };
+        receipt.sign_relay(&server_id);
+        let _ = send_frame(&mut sink, &TunnelFrame::Receipt(Box::new(receipt))).await;
+    });
+
+    let cfg = ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: relay_static.public_key(),
+        relay_identity: relay_id.public_key(),
+        relay_addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(1_000),
+        channel: None,
+    };
+    let relay = TcpStream::connect(relay_addr).await.unwrap();
+    let session = Session::open(&cfg, relay, "example.com", 80).await.unwrap();
+    let (mut app, mut peer) = tokio::io::duplex(64);
+    peer.write_all(b"hello").await.unwrap();
+    peer.shutdown().await.unwrap();
+    let mut out = tokio::io::sink();
+    let err = session.pump(&mut app, &mut out).await.unwrap_err();
+    assert!(
+        matches!(err, nocturne_tunnel::TunnelError::Receipt(_)),
+        "client must reject an inflated receipt, got {err:?}"
     );
 }

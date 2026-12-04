@@ -526,6 +526,18 @@ fn register(
     mbps: u32,
     nonce: u64,
 ) {
+    register_in_region(chain, validators, relay, price, mbps, nonce, Region::Global);
+}
+
+fn register_in_region(
+    chain: &mut Chain,
+    validators: &[Identity],
+    relay: &Identity,
+    price: u64,
+    mbps: u32,
+    nonce: u64,
+    region: Region,
+) {
     let register = SignedTx::sign(
         Tx::new(
             nonce,
@@ -536,7 +548,7 @@ fn register(
                 capacity_mbps: mbps,
                 identity_key: relay.public_key(),
                 static_key: [7u8; 32],
-                region: Region::Global,
+                region,
             },
         ),
         relay,
@@ -884,7 +896,7 @@ fn self_dealing_loses_fifteen_percent() {
             ..Default::default()
         },
     );
-    f.chain.state.total_staked += PREMIUM_RELAY_STAKE;
+    f.chain.state.total_staked += PREMIUM_RELAY_STAKE as u128;
 
     let register = SignedTx::sign(
         Tx::new(
@@ -932,7 +944,7 @@ fn self_dealing_loses_fifteen_percent() {
             .state
             .channels
             .get(&id)
-            .map(|channel| channel.deposit.saturating_sub(channel.settled))
+            .map(|channel| channel.deposit.saturating_sub(channel.settled) as u128)
             .unwrap_or(0)
     };
     let net_before = f.chain.state.net_worth(&attacker_client.address())
@@ -967,9 +979,15 @@ fn self_dealing_loses_fifteen_percent() {
     let net_after = f.chain.state.net_worth(&attacker_client.address())
         + f.chain.state.net_worth(&attacker_relay.address())
         + channel_remaining(&f, id);
-    assert_eq!(net_after, net_before - amount * 15 / 100);
-    assert_eq!(f.chain.state.burned, burned_before + amount * 10 / 100);
-    assert_eq!(f.chain.state.reward_pool, pool_before + amount * 5 / 100);
+    assert_eq!(net_after, net_before - u128::from(amount) * 15 / 100);
+    assert_eq!(
+        f.chain.state.burned,
+        burned_before + u128::from(amount) * 10 / 100
+    );
+    assert_eq!(
+        f.chain.state.reward_pool,
+        pool_before + u128::from(amount) * 5 / 100
+    );
 }
 
 #[test]
@@ -1010,8 +1028,14 @@ fn premium_channel_settles_with_85_10_5_split() {
         f.chain.state.balance(&f.relay.address()),
         relay_before + amount * 85 / 100
     );
-    assert_eq!(f.chain.state.burned, burned_before + amount * 10 / 100);
-    assert_eq!(f.chain.state.reward_pool, pool_before + amount * 5 / 100);
+    assert_eq!(
+        f.chain.state.burned,
+        burned_before + u128::from(amount) * 10 / 100
+    );
+    assert_eq!(
+        f.chain.state.reward_pool,
+        pool_before + u128::from(amount) * 5 / 100
+    );
     assert_eq!(f.chain.state.channels.get(&id).unwrap().settled, amount);
 }
 
@@ -1126,7 +1150,7 @@ fn slash_relay_burns_half_and_rewards_the_whistleblower() {
         f.chain.state.account(&f.relay.address()).unwrap().stake,
         stake_before - half
     );
-    assert_eq!(f.chain.state.burned, burned_before + half / 2);
+    assert_eq!(f.chain.state.burned, burned_before + u128::from(half / 2));
     assert_eq!(
         f.chain.state.balance(&whistleblower.address()),
         half - half / 2
@@ -1151,4 +1175,325 @@ fn epoch_emission_scales_with_verified_burn() {
     assert_eq!(minted, expected);
     assert_eq!(f.chain.state.total_supply, supply_before + expected);
     assert_eq!(f.chain.state.epoch_burn, 0);
+}
+
+#[test]
+fn premium_sg_channel_settles_with_85_10_5_split() {
+    let mut f = fixture();
+    register_in_region(
+        &mut f.chain,
+        &f.validators,
+        &f.relay,
+        1_000,
+        500,
+        0,
+        Region::SG,
+    );
+    let relay = f.relay.clone();
+    let id = open_channel(&mut f, &relay, Region::SG, 100 * UNIT, 0);
+
+    let relay_before = f.chain.state.balance(&f.relay.address());
+    let burned_before = f.chain.state.burned;
+    let pool_before = f.chain.state.reward_pool;
+    let voucher = voucher_for(
+        &f.user,
+        &f.relay,
+        id,
+        1,
+        4 * 1_048_576,
+        1_000,
+        epoch_of(f.chain.height() + 1),
+    );
+    let amount = voucher.amount as u64;
+    let settle = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::SettleChannel {
+                channel_id: id,
+                voucher,
+            },
+        ),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![settle]);
+
+    assert_eq!(
+        f.chain.state.balance(&f.relay.address()),
+        relay_before + amount * 85 / 100
+    );
+    assert_eq!(
+        f.chain.state.burned,
+        burned_before + u128::from(amount) * 10 / 100
+    );
+    assert_eq!(
+        f.chain.state.reward_pool,
+        pool_before + u128::from(amount) * 5 / 100
+    );
+    assert_eq!(f.chain.state.channels.get(&id).unwrap().region, Region::SG);
+}
+
+#[test]
+fn eu_channel_to_sg_relay_is_rejected() {
+    let mut f = fixture();
+    register_in_region(
+        &mut f.chain,
+        &f.validators,
+        &f.relay,
+        1_000,
+        500,
+        0,
+        Region::SG,
+    );
+    let tx = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::OpenChannel {
+                relay: f.relay.address(),
+                region: Region::EU,
+                deposit: 10 * UNIT,
+                duration_epochs: 1,
+            },
+        ),
+        &f.user,
+    );
+    assert_eq!(
+        f.chain.validate_tx(&tx).unwrap_err(),
+        ChainError::RegionMismatch
+    );
+}
+
+#[test]
+fn reputation_grows_with_successful_claims() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let start = f
+        .chain
+        .state
+        .relays
+        .get(&f.relay.address())
+        .unwrap()
+        .reputation;
+    assert_eq!(start.score, ReputationScore::START);
+    assert_eq!(start.weight_pct(), 75);
+
+    for _ in 0..5 {
+        produce(&mut f.chain, &f.validators, vec![]);
+    }
+    let receipt = receipt_for(&f, epoch_of(f.chain.height()), 1_000, 1_048_576);
+    let claim = SignedTx::sign(Tx::new(1, 0, TxKind::ClaimRelay { receipt }), &f.relay);
+    produce(&mut f.chain, &f.validators, vec![claim]);
+
+    let after = f
+        .chain
+        .state
+        .relays
+        .get(&f.relay.address())
+        .unwrap()
+        .reputation;
+    assert_eq!(after.score, ReputationScore::START + 10);
+    assert_eq!(after.samples, 1);
+    assert!(after.weight_pct() > 50);
+}
+
+#[test]
+fn healthy_probe_finalises_after_the_challenge_window() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let epoch = epoch_of(f.chain.height());
+    let probe = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::RecordProbe {
+                relay: f.relay.address(),
+                region: Region::Global,
+                rtt_ms: 20,
+                epoch,
+            },
+        ),
+        &f.validators[0],
+    );
+    produce(&mut f.chain, &f.validators, vec![probe]);
+    assert_eq!(
+        f.chain
+            .state
+            .relays
+            .get(&f.relay.address())
+            .unwrap()
+            .uptime_sla_multiplier,
+        100,
+        "the old value remains until the probe finalises"
+    );
+
+    for _ in 0..nocturne_chain::params::GEO_PROBE_CHALLENGE_BLOCKS {
+        produce(&mut f.chain, &f.validators, vec![]);
+    }
+    let relay = f.chain.state.relays.get(&f.relay.address()).unwrap();
+    assert_eq!(relay.uptime_sla_multiplier, 100);
+    assert_eq!(relay.last_probe_epoch, epoch);
+    assert_eq!(relay.reputation.score, ReputationScore::START + 10);
+}
+
+#[test]
+fn challenge_slashes_a_false_probe_reporter_and_zeroes_the_relay() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let epoch = epoch_of(f.chain.height());
+    let probe = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::RecordProbe {
+                relay: f.relay.address(),
+                region: Region::Global,
+                rtt_ms: 20,
+                epoch,
+            },
+        ),
+        &f.validators[0],
+    );
+    produce(&mut f.chain, &f.validators, vec![probe]);
+
+    let reporter_stake = f
+        .chain
+        .state
+        .account(&f.validators[0].address())
+        .unwrap()
+        .stake;
+    let challenger_before = f.chain.state.balance(&f.validators[1].address());
+    let challenge = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::ChallengeProbe {
+                relay: f.relay.address(),
+                epoch,
+                observed_rtt_ms: 500,
+            },
+        ),
+        &f.validators[1],
+    );
+    produce(&mut f.chain, &f.validators, vec![challenge]);
+
+    let slash = reporter_stake * 5 / 100;
+    assert_eq!(
+        f.chain
+            .state
+            .account(&f.validators[0].address())
+            .unwrap()
+            .stake,
+        reporter_stake - slash
+    );
+    assert_eq!(
+        f.chain.state.balance(&f.validators[1].address()),
+        challenger_before + slash - slash / 2
+    );
+    let relay = f.chain.state.relays.get(&f.relay.address()).unwrap();
+    assert_eq!(relay.uptime_sla_multiplier, 0);
+    assert_eq!(relay.reputation.score, ReputationScore::START - 100);
+    let probe = f
+        .chain
+        .state
+        .probes
+        .get(&(f.relay.address(), epoch))
+        .unwrap();
+    assert_eq!(probe.challenged_by, Some(f.validators[1].address()));
+}
+
+#[test]
+fn probe_cannot_be_challenged_after_its_window() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let epoch = epoch_of(f.chain.height());
+    let probe = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::RecordProbe {
+                relay: f.relay.address(),
+                region: Region::Global,
+                rtt_ms: 20,
+                epoch,
+            },
+        ),
+        &f.validators[0],
+    );
+    produce(&mut f.chain, &f.validators, vec![probe]);
+    for _ in 0..=nocturne_chain::params::GEO_PROBE_CHALLENGE_BLOCKS {
+        produce(&mut f.chain, &f.validators, vec![]);
+    }
+    let challenge = SignedTx::sign(
+        Tx::new(
+            0,
+            0,
+            TxKind::ChallengeProbe {
+                relay: f.relay.address(),
+                epoch,
+                observed_rtt_ms: 500,
+            },
+        ),
+        &f.validators[1],
+    );
+    assert_eq!(
+        f.chain.validate_tx(&challenge).unwrap_err(),
+        ChainError::ProbeWindowClosed
+    );
+}
+
+#[test]
+fn duplicate_probe_for_the_same_epoch_is_rejected() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let epoch = epoch_of(f.chain.height());
+    let probe = |nonce| {
+        SignedTx::sign(
+            Tx::new(
+                nonce,
+                0,
+                TxKind::RecordProbe {
+                    relay: f.relay.address(),
+                    region: Region::Global,
+                    rtt_ms: 20,
+                    epoch,
+                },
+            ),
+            &f.validators[0],
+        )
+    };
+    produce(&mut f.chain, &f.validators, vec![probe(0)]);
+    assert_eq!(
+        f.chain.validate_tx(&probe(1)).unwrap_err(),
+        ChainError::ProbeAlreadyRecorded
+    );
+}
+
+#[test]
+fn genesis_bootstraps_supply_stake_and_the_first_validator() {
+    let validator = Identity::generate();
+    let (state, block) = genesis(
+        &[GenesisAccount {
+            identity: validator.clone(),
+            balance: 1_000 * UNIT,
+            stake: 50_000 * UNIT,
+        }],
+        1_700_000_000,
+    );
+    assert_eq!(state.total_supply, u128::from(51_000 * UNIT));
+    assert_eq!(state.total_staked, u128::from(50_000 * UNIT));
+    assert_eq!(state.validators().len(), 1);
+    let chain = Chain::from_genesis(state, block);
+    assert_eq!(chain.next_proposer(), Some(validator.address()));
+}
+
+#[test]
+fn epoch_emission_never_exceeds_the_u128_supply_cap() {
+    let mut state = State::new(CHAIN_ID);
+    state.total_supply = MAX_SUPPLY - 10;
+    state.last_epoch_minted = u64::MAX;
+    let minted = state.begin_block(0).unwrap();
+    assert_eq!(minted, 10);
+    assert_eq!(state.total_supply, MAX_SUPPLY);
+    assert_eq!(state.mintable_headroom(), 0);
 }
