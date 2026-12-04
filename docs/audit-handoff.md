@@ -22,7 +22,7 @@ input; do not audit a moving branch.
 
 ```bash
 git fetch --tags
-git checkout v0.1.1-rc1
+git checkout v0.1.1-rc2
 git rev-parse HEAD
 ```
 

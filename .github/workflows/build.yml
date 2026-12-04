@@ -376,16 +376,19 @@ jobs:
           pattern: nocturne-*
           merge-multiple: false
 
-      - name: Write checksums
+      - name: Stage artifacts and write checksums
         run: |
           set -euo pipefail
-          find artifacts -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
-          cat SHA256SUMS
+          mkdir -p release
+          find artifacts -type f -exec cp {} release/ \;
+          cd release
+          sha256sum * > ../SHA256SUMS
+          cat ../SHA256SUMS
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v1
         with:
-          subject-path: artifacts/**/*
+          subject-path: release/*
 
       - uses: sigstore/cosign-installer@v3
 
@@ -393,8 +396,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p signatures
-          find artifacts -type f -print0 | while IFS= read -r -d '' file; do
-            name="$(printf '%s' "$file" | tr '/' '_')"
+          for file in release/*; do
+            name="$(basename "$file")"
             cosign sign-blob --yes --bundle "signatures/${name}.sigstore" "$file"
             cosign verify-blob --bundle "signatures/${name}.sigstore" \
               --certificate-identity-regexp "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/build.yml@.*" \
@@ -408,6 +411,6 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-rc') }}
           files: |
-            artifacts/**/*
+            release/*
             signatures/*.sigstore
             SHA256SUMS

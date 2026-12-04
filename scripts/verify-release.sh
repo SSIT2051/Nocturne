@@ -12,8 +12,8 @@ gh release download "$tag" --repo "$repo" --dir "$work"
   sha256sum -c SHA256SUMS
 )
 
-for bundle in "$work"/*.sigstore.json; do
-  artifact=${bundle%.sigstore.json}
+for bundle in "$work"/*.sigstore; do
+  artifact=${bundle%.sigstore}
   cosign verify-blob \
     --bundle "$bundle" \
     --certificate-identity-regexp '.*' \
