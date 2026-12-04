@@ -223,7 +223,7 @@ docs/                protocol, threat model, tokenomics, upgrade spec
 ## Development
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 170 tests
+cargo test --workspace --exclude nocturne-desktop   # 174 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release

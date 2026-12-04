@@ -37,7 +37,7 @@ For a single-validator network, omit `--validators` and use `--key-out`.
 ## 3. Verify a release
 
 ```bash
-./scripts/verify-release.sh v0.1.1-rc2
+./scripts/verify-release.sh v0.1.1-rc3
 ```
 
 The script downloads the tag assets, checks `SHA256SUMS` and verifies every

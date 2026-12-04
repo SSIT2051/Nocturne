@@ -130,7 +130,7 @@ The upgrade adds, and tests:
 ## How to reproduce
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 170 tests
+cargo test --workspace --exclude nocturne-desktop   # 174 tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo audit                                        # no vulnerabilities
 ./scripts/verify.sh                                # 36 live checks

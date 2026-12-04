@@ -138,7 +138,7 @@ skip a backed-off peer instead of hammering it.
 ## Verification
 
 ```
-cargo test --workspace --exclude nocturne-desktop   # 170 tests
+cargo test --workspace --exclude nocturne-desktop   # 174 tests
 cargo clippy --workspace --exclude nocturne-desktop --all-targets
 ./scripts/verify.sh                                 # 36 live checks
 ```
