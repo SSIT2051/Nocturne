@@ -12,7 +12,7 @@ adb shell dumpsys activity activities \
   | grep -E "mResumedActivity|topResumedActivity" \
   | grep -q network.nocturne.app
 adb logcat -d -s AndroidRuntime:E > logcat.txt
-if grep -q "FATAL EXCEPTION" logcat.txt; then
+if grep -q "Process: network.nocturne.app" logcat.txt; then
   cat logcat.txt
   exit 1
 fi
