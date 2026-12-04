@@ -28,6 +28,7 @@ cp "$ROOT/docs/audit-report.md" "$ROOT/docs/external-audit.md" \
 [ -f /tmp/nocturne-test.log ] && cp /tmp/nocturne-test.log "$WORK/bundle/tests.log"
 [ -f /tmp/nocturne-verify.log ] && cp /tmp/nocturne-verify.log "$WORK/bundle/verify.log"
 [ -f /tmp/nocturne-public4.log ] && cp /tmp/nocturne-public4.log "$WORK/bundle/public-testnet.log"
+[ -f /tmp/verify-release-rc3.log ] && cp /tmp/verify-release-rc3.log "$WORK/bundle/release-verify.log"
 ( cd "$ROOT" && cargo audit ) >"$WORK/bundle/cargo-audit.log" 2>&1 || true
 ( cd "$ROOT" && ./scripts/check-release-signing.sh ) >"$WORK/bundle/release-signing.log" 2>&1 || true
 ( cd "$ROOT" && ./scripts/physical-android-smoke.sh ) >"$WORK/bundle/physical-android.log" 2>&1 || true
