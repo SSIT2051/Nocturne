@@ -13,11 +13,6 @@ if ! command -v adb >/dev/null 2>&1; then
   echo "BLOCKED: adb is not installed" >&2
   exit 2
 fi
-if [ ! -f "$APK" ]; then
-  echo "missing APK: $APK" >&2
-  exit 2
-fi
-
 mapfile -t DEVICES < <(adb devices | awk '$2 == "device" { print $1 }')
 if [ "${#DEVICES[@]}" -eq 0 ]; then
   echo "BLOCKED: no Android device is attached (adb devices is empty)" >&2
@@ -28,6 +23,10 @@ if [ "${#DEVICES[@]}" -gt 1 ] && [ -z "${ANDROID_SERIAL:-}" ]; then
   exit 2
 fi
 SERIAL="${ANDROID_SERIAL:-${DEVICES[0]}}"
+if [ ! -f "$APK" ]; then
+  echo "missing APK: $APK" >&2
+  exit 2
+fi
 
 if [ "$(adb -s "$SERIAL" shell getprop ro.kernel.qemu | tr -d '\r')" = "1" ]; then
   echo "BLOCKED: $SERIAL is an emulator, not a physical device" >&2
