@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 nocturne-crypto = { path = "../../crates/nocturne-crypto" }
 nocturne-tunnel = { path = "../../crates/nocturne-tunnel" }
+nocturne-chain = { path = "../../crates/nocturne-chain" }
+nocturne-wal = { path = "../../crates/nocturne-wal" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

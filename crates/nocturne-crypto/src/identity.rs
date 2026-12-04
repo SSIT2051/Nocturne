@@ -10,7 +10,7 @@
 //! (X25519) is not the key that authorises funds (Ed25519).
 
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use rand::RngCore;
 use x25519_dalek::{PublicKey as XPublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -39,9 +39,11 @@ impl std::fmt::Debug for Identity {
 impl Identity {
     /// Generate a fresh identity from the operating system CSPRNG.
     pub fn generate() -> Self {
-        Self {
-            signing: SigningKey::generate(&mut OsRng),
-        }
+        let mut seed = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut seed);
+        let signing = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Self { signing }
     }
 
     /// Restore an identity from its 32 byte seed.
@@ -118,7 +120,7 @@ impl std::fmt::Debug for StaticKey {
 impl StaticKey {
     /// Generate a fresh static key.
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random();
         let public = XPublicKey::from(&secret).to_bytes();
         Self { secret, public }
     }
@@ -155,7 +157,7 @@ impl StaticKey {
 /// The secret is plain bytes rather than a type so callers can zeroize it
 /// immediately after use.
 pub fn ephemeral_keypair() -> ([u8; 32], StaticPublicKey) {
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let secret = StaticSecret::random();
     let public = XPublicKey::from(&secret).to_bytes();
     (secret.to_bytes(), public)
 }

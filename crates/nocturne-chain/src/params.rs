@@ -106,6 +106,12 @@ pub const PREMIUM_RELAY_STAKE: u64 = 5_000 * UNITS_PER_TOKEN;
 /// Blocks an unstake stays locked before funds return.
 pub const UNBONDING_BLOCKS: u64 = 100;
 
+/// Relays stay bonded for fourteen epochs after an unstake, so a relay cannot
+/// exit and keep its registry entry warm through a short outage.
+pub const RELAY_UNBONDING_EPOCHS: u64 = 14;
+/// Relay unbonding period in blocks.
+pub const RELAY_UNBONDING_BLOCKS: u64 = EPOCH_BLOCKS * RELAY_UNBONDING_EPOCHS;
+
 /// Maximum number of transactions in a block.
 pub const MAX_BLOCK_TXS: usize = 1_024;
 /// Maximum bytes in a relay endpoint string.

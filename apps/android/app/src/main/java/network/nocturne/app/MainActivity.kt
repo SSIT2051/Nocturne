@@ -163,6 +163,8 @@ class MainActivity : ComponentActivity() {
                 TunnelBridge.nativeRelayStart(
                     store.profile.phrase,
                     store.profile.displayName,
+                    store.profile.nodeUrl,
+                    filesDir.resolve("host-wal").absolutePath,
                     RELAY_PORT,
                     RELAY_PRICE,
                 )

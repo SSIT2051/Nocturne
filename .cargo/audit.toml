@@ -1,0 +1,6 @@
+# eframe 0.27 pulls webbrowser 0.8.15. The advisory covers BROWSER argument
+# injection when an app opens a URL. Nocturne's desktop-native app never calls
+# open_url and has no hyperlinks, so the vulnerable path is unreachable. Remove
+# this ignore after eframe is upgraded to a release that uses webbrowser 1.x.
+[advisories]
+ignore = ["RUSTSEC-2026-0257"]

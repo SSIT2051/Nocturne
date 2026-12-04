@@ -1,0 +1,15 @@
+[package]
+name = "nocturne-wal"
+description = "Durable write-ahead queue for signed transactions and settlement intents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+serde.workspace = true
+tokio.workspace = true

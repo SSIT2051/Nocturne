@@ -38,16 +38,17 @@ read from the chain and the handshake signature covers it.
 
 *Residual.* The relay learns which destinations a client reaches and when. It
 can refuse service, and it can correlate a session with traffic it sees leaving
-for the destination. A single relay is a single point of observation; Nocturne
-does not yet chain relays.
+for the destination. A single relay is a single point of observation. The
+optional `--upstream` path chains two relays, but the entry relay still sees the
+client and the exit relay still sees the destination.
 
 ### A3 — Malicious client
 
-Uses a relay without paying, or forges usage to drain the reward pool.
+Uses a relay without paying, or forges usage to inflate reputation.
 
 *Mitigated.* A receipt needs the relay's signature, which the client cannot
-produce. Claims are capped per relay per epoch, deduplicated by receipt id, and
-paid from a pool funded only by minted rewards.
+produce. Free claims are capped per relay per epoch, deduplicated by receipt id,
+and pay nothing; they only move reputation. Paid traffic settles through escrow.
 
 *Residual.* A client can consume bandwidth and simply never claim, leaving the
 relay unpaid for that session. Relays should price accordingly or require
@@ -120,8 +121,9 @@ that pins its behaviour.
 ## Known weaknesses
 
 - No audit. Assume the handshake and the receipt logic contain bugs.
-- No peer-to-peer gossip: one process holds the chain, so "decentralised" is a
-  claim about the design, not the current deployment.
+- Gossip exists for blocks, votes and transactions, but one process still
+  holds each validator set. "Decentralised" is a design property, not yet a
+  deployment property.
 - The relay registry trusts advertised endpoints and capacities.
 - No cover traffic, no padding, no timing obfuscation.
 - The browser extension depends on a local daemon; it is a switch, not a tunnel.

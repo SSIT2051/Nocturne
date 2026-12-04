@@ -13,7 +13,7 @@ service rather than access to the network.
 
 | Tier | Who pays | What is paid for | Settlement |
 | --- | --- | --- | --- |
-| Tier 1, community | nobody | best-effort community relays | signed receipt, paid from the reward pool |
+| Tier 1, community | nobody | best-effort community relays | signed receipt, reputation only |
 | Tier 2, premium | client | SG/EU exit capacity with an SLA | escrow channel and cumulative vouchers |
 | Boosts / bids | token holders | relay selection weight and bandwidth priority | escrow, refunded on expiry |
 
@@ -37,7 +37,7 @@ it actually used.
 | Premium relay stake | 5,000 NOCT |
 | Validator stake | 10,000 NOCT |
 | Claim / settlement cap | 1,000 NOCT per relay per epoch |
-| Unbonding | 100 blocks |
+| Unbonding | 100 blocks; 14 epochs for a registered relay |
 | Base fee | burned, rises when the last block is more than 50% full |
 | Priority fee | paid to the proposer |
 
@@ -123,7 +123,8 @@ pays the challenger the other half. The relay's uptime multiplier becomes zero
 and its reputation falls. A healthy probe raises reputation and, once the
 window closes, sets the uptime multiplier to 100.
 
-The relay's Tier-1 `ReputationScore` starts at 500, rises by 10 for each
+Tier-1 claims never pay from the reward pool. They only move the relay's
+`ReputationScore`, which starts at 500 and rises by 10 for each
 successful claim or healthy probe, and falls by 100 for a failed or challenged
 probe. It is clamped to 0..=1000. Selection weight is `50% + score/20`, so a
 fresh relay starts at 75% and a perfect relay reaches 100%; the uptime

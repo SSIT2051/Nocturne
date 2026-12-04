@@ -97,7 +97,7 @@ pub fn genesis(accounts: &[GenesisAccount], timestamp: u64) -> (State, Block) {
             address,
             Account {
                 pubkey: account.identity.public_key(),
-                balance: account.balance,
+                balance: account.balance as u128,
                 stake: account.stake,
                 ..Default::default()
             },

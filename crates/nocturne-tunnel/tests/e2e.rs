@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nocturne_crypto::{Identity, StaticKey};
-use nocturne_tunnel::{proxy_one, serve_session, ClientConfig, RelayConfig};
+use nocturne_tunnel::{proxy_one, serve_session, ClientConfig, RelayConfig, UpstreamConfig};
 use nocturne_wire::{ReplayCache, SecureStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -55,6 +55,13 @@ fn server_config(cfg: &RelayConfig) -> nocturne_wire::ServerConfig {
 }
 
 async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunnel::Settlement>) {
+    start_relay_with(price_per_mb, None).await
+}
+
+async fn start_relay_with(
+    price_per_mb: u64,
+    upstream: Option<UpstreamConfig>,
+) -> (Relay, mpsc::Receiver<nocturne_tunnel::Settlement>) {
     let identity = Identity::generate();
     let static_key = StaticKey::generate();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -75,6 +82,7 @@ async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunne
         ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        upstream,
     };
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
@@ -192,6 +200,48 @@ async fn socks_client_reaches_echo_through_relay_and_gets_a_receipt() {
 }
 
 #[tokio::test]
+async fn two_relay_chain_carries_traffic() {
+    let echo = echo_server().await;
+    let (exit, _exit_rx) = start_relay(1_000).await;
+    let (entry, _entry_rx) = start_relay_with(
+        1_000,
+        Some(UpstreamConfig {
+            addr: exit.addr,
+            identity_key: exit.identity.public_key(),
+            static_key: exit.static_key.public_key(),
+        }),
+    )
+    .await;
+
+    let cfg = Arc::new(ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: entry.static_key.public_key(),
+        relay_identity: entry.identity.public_key(),
+        relay_addr: entry.addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+        relay_price_per_mb: Some(1_000),
+        channel: None,
+    });
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (socket, _) = socks_listener.accept().await.unwrap();
+        let _ = proxy_one(&cfg, socket).await;
+    });
+
+    let mut app = TcpStream::connect(socks_addr).await.unwrap();
+    assert!(socks_request(&mut app, echo).await);
+    let payload = b"two relay chain payload";
+    app.write_all(payload).await.unwrap();
+    let mut echoed = vec![0u8; payload.len()];
+    app.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, payload);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn relay_refuses_private_destination_when_policy_is_off() {
     let echo = echo_server().await;
     let identity = Identity::generate();
@@ -213,6 +263,7 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
         ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        upstream: None,
     };
     let server_cfg = server_config(&cfg);
     tokio::spawn(async move {
@@ -273,6 +324,7 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
         ))),
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        upstream: None,
     });
 
     let stats = Arc::new(nocturne_tunnel::RelayStats::default());

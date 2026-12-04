@@ -16,6 +16,7 @@ nocturne-crypto = { path = "../nocturne-crypto" }
 nocturne-wire = { path = "../nocturne-wire" }
 nocturne-tunnel = { path = "../nocturne-tunnel" }
 nocturne-chain = { path = "../nocturne-chain" }
+nocturne-wal = { path = "../nocturne-wal" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

@@ -47,6 +47,7 @@ fn unix_now() -> u64 {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 struct RelayDto {
     address: String,
     endpoint: String,

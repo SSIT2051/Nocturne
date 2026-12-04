@@ -34,7 +34,7 @@ pub struct Session<S> {
     relay: Address,
     identity: Identity,
     receipt_timeout: std::time::Duration,
-    session_id: [u8; 16],
+    session_id: [u8; 32],
     expected_price: Option<u64>,
     channel: Option<ChannelConfig>,
     bytes_up: u64,

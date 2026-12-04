@@ -12,9 +12,11 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+use crate::client::ClientConfig;
 use crate::error::TunnelError;
-use crate::frame::{channel, recv_frame, send_frame, TunnelFrame};
+use crate::frame::{channel, recv_frame, send_frame, Channel, TunnelFrame};
 use crate::net::resolve_target;
+use crate::session::Session;
 use crate::socks5::Target;
 use nocturne_crypto::receipt::{Receipt, RECEIPT_VERSION};
 
@@ -50,6 +52,20 @@ pub struct RelayConfig {
     pub connect_timeout: Duration,
     /// Timeout for the receipt countersignature.
     pub receipt_timeout: Duration,
+    /// Optional second relay. When set, this relay forwards the session to it
+    /// instead of dialling the destination directly.
+    pub upstream: Option<UpstreamConfig>,
+}
+
+/// A second relay in a two-proxy path.
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamConfig {
+    /// Exit relay TCP address.
+    pub addr: std::net::SocketAddr,
+    /// Exit relay Ed25519 identity to pin.
+    pub identity_key: [u8; 32],
+    /// Exit relay X25519 static key to pin.
+    pub static_key: [u8; 32],
 }
 
 impl RelayConfig {
@@ -68,12 +84,19 @@ impl RelayConfig {
             replay: shared_replay(),
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            upstream: None,
         }
     }
 
     /// Use a caller-provided replay cache instead of the process-wide one.
     pub fn with_replay(mut self, replay: Arc<Mutex<ReplayCache>>) -> Self {
         self.replay = replay;
+        self
+    }
+
+    /// Forward sessions through a second relay.
+    pub fn with_upstream(mut self, upstream: UpstreamConfig) -> Self {
+        self.upstream = Some(upstream);
         self
     }
 }
@@ -151,6 +174,10 @@ where
         Ok(Err(e)) => return Err(e),
         Err(_) => return Err(TunnelError::Timeout),
     };
+
+    if let Some(upstream) = cfg.upstream {
+        return serve_chained(&mut sink, &mut source, cfg, upstream, target, session).await;
+    }
 
     if let Some(ports) = &cfg.allowed_ports {
         if !ports.contains(&target.port) {
@@ -366,6 +393,113 @@ where
     })
 }
 
+/// Forward an authenticated session through a second relay.
+async fn serve_chained<S>(
+    sink: &mut futures::stream::SplitSink<Channel<S>, bytes::Bytes>,
+    source: &mut futures::stream::SplitStream<Channel<S>>,
+    cfg: &RelayConfig,
+    upstream: UpstreamConfig,
+    target: Target,
+    client_session: nocturne_wire::Session,
+) -> Result<Settlement, TunnelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let upstream_cfg = ClientConfig {
+        identity: cfg.identity.clone(),
+        static_key: cfg.static_key.clone(),
+        relay_static: upstream.static_key,
+        relay_identity: upstream.identity_key,
+        relay_addr: upstream.addr,
+        handshake_timeout: cfg.connect_timeout,
+        receipt_timeout: cfg.receipt_timeout,
+        relay_price_per_mb: None,
+        channel: None,
+    };
+    let tcp = timeout(cfg.connect_timeout, TcpStream::connect(upstream.addr))
+        .await
+        .map_err(|_| TunnelError::Timeout)??;
+    let upstream_session = Session::open(&upstream_cfg, tcp, &target.host, target.port).await?;
+    send_frame(sink, &TunnelFrame::Ok).await?;
+
+    let (mut from_client, mut to_upstream) = tokio::io::duplex(64 * 1024);
+    let (mut from_upstream, mut to_client) = tokio::io::duplex(64 * 1024);
+    let pump = tokio::spawn(async move {
+        upstream_session
+            .pump(&mut from_client, &mut to_client)
+            .await
+    });
+
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut client_open = true;
+    let mut upstream_open = true;
+    let mut bytes_up = 0u64;
+    let mut bytes_down = 0u64;
+    while client_open || upstream_open {
+        tokio::select! {
+            frame = recv_frame(source), if client_open => {
+                match frame? {
+                    Some(TunnelFrame::Data(data)) => {
+                        bytes_up = bytes_up.saturating_add(data.len() as u64);
+                        to_upstream.write_all(&data).await?;
+                    }
+                    Some(TunnelFrame::Eof) => {
+                        client_open = false;
+                        to_upstream.shutdown().await?;
+                    }
+                    Some(TunnelFrame::Voucher(_)) => {
+                        return Err(TunnelError::Voucher(
+                            "chained relays do not accept client vouchers".into(),
+                        ));
+                    }
+                    Some(_) => return Err(TunnelError::Protocol("unexpected frame in data phase")),
+                    None => client_open = false,
+                }
+            }
+            read = from_upstream.read(&mut buf), if upstream_open => {
+                let n = read?;
+                if n == 0 {
+                    upstream_open = false;
+                    send_frame(sink, &TunnelFrame::Eof).await?;
+                } else {
+                    bytes_down = bytes_down.saturating_add(n as u64);
+                    send_frame(sink, &TunnelFrame::Data(buf[..n].to_vec())).await?;
+                }
+            }
+        }
+    }
+    let _ = to_upstream.shutdown().await;
+    let _ = pump.await;
+
+    let mut receipt = Receipt {
+        version: RECEIPT_VERSION,
+        relay: cfg.identity.address(),
+        client: client_session.peer_address,
+        relay_pubkey: cfg.identity.public_key(),
+        client_pubkey: client_session.peer_identity,
+        session_id: client_session.session_id,
+        epoch: cfg.epoch,
+        bytes_up,
+        bytes_down,
+        price_per_mb: cfg.price_per_mb,
+        issued_at: unix_now(),
+        relay_sig: [0u8; 64],
+        client_sig: [0u8; 64],
+    };
+    receipt.sign_relay(&cfg.identity);
+    send_frame(sink, &TunnelFrame::Receipt(Box::new(receipt.clone()))).await?;
+    if let Ok(Ok(Some(TunnelFrame::ReceiptAck { signature }))) =
+        timeout(cfg.receipt_timeout, recv_frame(source)).await
+    {
+        receipt.client_sig = signature;
+        let _ = receipt.verify_client();
+    }
+    Ok(Settlement {
+        receipt: Some(receipt),
+        voucher: None,
+    })
+}
+
 fn verify_voucher(
     voucher: &PaymentVoucher,
     cfg: &RelayConfig,
@@ -541,7 +675,7 @@ mod voucher_tests {
         let mut voucher = PaymentVoucher {
             version: VOUCHER_VERSION,
             channel_id: [3u8; 32],
-            session_id: [4u8; 16],
+            session_id: [4u8; 32],
             epoch: cfg.epoch,
             seq: 1,
             bytes_up: 2 * 1_048_576,

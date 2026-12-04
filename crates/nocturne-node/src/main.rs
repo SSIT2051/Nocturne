@@ -2,10 +2,12 @@
 
 mod auth;
 mod devnet;
+mod peer;
 mod relay_node;
 mod rpc;
 mod socks_node;
 mod state;
+mod validation;
 mod validator;
 mod wal;
 mod wallet;
@@ -57,15 +59,22 @@ enum Command {
         /// Account name mixed into the derivation.
         #[arg(long, default_value = "validator-1")]
         account: String,
+        /// Number of validators to create. With more than one, accounts are
+        /// derived as `validator-1` through `validator-N`.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=21))]
+        validators: u32,
         /// Initial liquid balance, in NOCT.
         #[arg(long, default_value = "1000")]
         balance: String,
         /// Initial validator stake, in NOCT.
         #[arg(long, default_value = "50000")]
         stake: String,
-        /// Optional path for the validator identity seed.
+        /// Optional path for the first validator identity seed.
         #[arg(long)]
         key_out: Option<PathBuf>,
+        /// Directory that receives `validator-1.key` ... `validator-N.key`.
+        #[arg(long)]
+        key_dir: Option<PathBuf>,
         /// Genesis timestamp. Defaults to the current time.
         #[arg(long)]
         timestamp: Option<u64>,
@@ -135,6 +144,26 @@ enum Command {
         /// Directory for the durable claim/settlement WAL.
         #[arg(long, default_value = "./data/relay")]
         data_dir: PathBuf,
+        /// Optional exit relay to forward sessions through (two-proxy path).
+        #[arg(long)]
+        upstream: Option<SocketAddr>,
+        /// Exit relay Ed25519 identity in hex (required with --upstream).
+        #[arg(long, requires = "upstream")]
+        upstream_identity: Option<String>,
+        /// Exit relay X25519 static key in hex (required with --upstream).
+        #[arg(long, requires = "upstream")]
+        upstream_static: Option<String>,
+        /// Submit claims through this validation server instead of directly.
+        #[arg(long)]
+        validation_server: Option<String>,
+    },
+    /// Run a stateless transaction and voucher validation server.
+    Validate {
+        #[arg(long, default_value = "127.0.0.1:8600")]
+        listen: SocketAddr,
+        /// Forward accepted transactions to this RPC node.
+        #[arg(long)]
+        rpc: Option<String>,
     },
     /// Run the local SOCKS5 front end.
     Socks {
@@ -306,13 +335,13 @@ async fn main() -> Result<()> {
             out,
             phrase,
             account,
+            validators,
             balance,
             stake,
             key_out,
+            key_dir,
             timestamp,
         } => {
-            let identity = nocturne_crypto::identity_from_phrase(&phrase, &account)
-                .context("invalid genesis phrase")?;
             let balance = wallet::parse_amount(&balance)?;
             let stake = wallet::parse_amount(&stake)?;
             if stake < nocturne_chain::MIN_VALIDATOR_STAKE {
@@ -327,29 +356,55 @@ async fn main() -> Result<()> {
                     .map(|duration| duration.as_secs())
                     .unwrap_or(0)
             });
-            let (state, block) = genesis(
-                &[GenesisAccount {
+            let mut identities = Vec::new();
+            let mut accounts = Vec::new();
+            for index in 1..=validators {
+                let name = if validators == 1 {
+                    account.clone()
+                } else {
+                    format!("validator-{index}")
+                };
+                let identity = nocturne_crypto::identity_from_phrase(&phrase, &name)
+                    .with_context(|| format!("invalid genesis phrase for {name}"))?;
+                accounts.push(GenesisAccount {
                     identity: identity.clone(),
                     balance,
                     stake,
-                }],
-                timestamp,
-            );
+                });
+                identities.push(identity);
+            }
+            let (state, block) = genesis(&accounts, timestamp);
             let chain = Chain::from_genesis(state, block);
             std::fs::create_dir_all(&out).with_context(|| format!("create {}", out.display()))?;
             let bytes = bincode::serialize(&chain)?;
             std::fs::write(out.join("chain.bin"), bytes)?;
             if let Some(path) = key_out {
-                std::fs::write(&path, identity.to_hex())
+                std::fs::write(&path, identities[0].to_hex())
                     .with_context(|| format!("write {}", path.display()))?;
                 println!("wrote validator key {}", path.display());
             }
-            println!("genesis validator {}", identity.address());
+            if let Some(dir) = key_dir {
+                std::fs::create_dir_all(&dir)
+                    .with_context(|| format!("create {}", dir.display()))?;
+                for (index, identity) in identities.iter().enumerate() {
+                    let path = dir.join(format!("validator-{}.key", index + 1));
+                    std::fs::write(&path, identity.to_hex())
+                        .with_context(|| format!("write {}", path.display()))?;
+                }
+                println!(
+                    "wrote {} validator keys to {}",
+                    identities.len(),
+                    dir.display()
+                );
+            }
+            for identity in &identities {
+                println!("genesis validator {}", identity.address());
+            }
             println!(
                 "genesis supply {} NOCT",
-                wallet::format_amount(balance + stake)
+                wallet::format_amount((balance + stake).saturating_mul(u64::from(validators)))
             );
-            println!("genesis stake {} NOCT", wallet::format_amount(stake));
+            println!("genesis stake {} NOCT each", wallet::format_amount(stake));
             println!("wrote {}", out.join("chain.bin").display());
             Ok(())
         }
@@ -423,6 +478,10 @@ async fn main() -> Result<()> {
             rpc,
             escrow,
             data_dir,
+            upstream,
+            upstream_identity,
+            upstream_static,
+            validation_server,
         } => {
             let identity = parse_key(&key)?;
             let static_key = match static_key {
@@ -434,6 +493,24 @@ async fn main() -> Result<()> {
                 ),
                 None => StaticKey::generate(),
             };
+            let upstream = match upstream {
+                Some(addr) => Some(nocturne_tunnel::UpstreamConfig {
+                    addr,
+                    identity_key: hex::decode(
+                        upstream_identity.context("--upstream-identity is required")?,
+                    )
+                    .context("upstream identity hex")?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("upstream identity must be 32 bytes"))?,
+                    static_key: hex::decode(
+                        upstream_static.context("--upstream-static is required")?,
+                    )
+                    .context("upstream static hex")?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("upstream static key must be 32 bytes"))?,
+                }),
+                None => None,
+            };
             relay_node::run(
                 listen,
                 identity,
@@ -442,9 +519,12 @@ async fn main() -> Result<()> {
                 rpc,
                 escrow,
                 data_dir.join("wal"),
+                upstream,
+                validation_server,
             )
             .await
         }
+        Command::Validate { listen, rpc } => validation::run(listen, rpc).await,
         Command::Socks {
             listen,
             http_listen,

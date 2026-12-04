@@ -1,7 +1,7 @@
 //! Block production, voting and peer sync.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use nocturne_chain::{Block, Vote};
@@ -73,14 +73,24 @@ async fn broadcast(state: &Arc<AppState>, block: &Block, vote: &Vote) {
         return;
     }
     let client = reqwest::Client::new();
-    for peer in &state.peers {
+    for peer in state.peer_health.due(&state.peers) {
         let block_url = format!("{}/v1/block", peer.trim_end_matches('/'));
-        if let Err(e) = client.post(&block_url).json(block).send().await {
-            tracing::debug!(peer, error = %e, "block broadcast failed");
+        let started = Instant::now();
+        match client.post(&block_url).json(block).send().await {
+            Ok(_) => state.peer_health.success(&peer, started.elapsed()),
+            Err(e) => {
+                state.peer_health.failure(&peer);
+                tracing::debug!(peer, error = %e, "block broadcast failed");
+            }
         }
         let vote_url = format!("{}/v1/vote", peer.trim_end_matches('/'));
-        if let Err(e) = client.post(&vote_url).json(vote).send().await {
-            tracing::debug!(peer, error = %e, "vote broadcast failed");
+        let started = Instant::now();
+        match client.post(&vote_url).json(vote).send().await {
+            Ok(_) => state.peer_health.success(&peer, started.elapsed()),
+            Err(e) => {
+                state.peer_health.failure(&peer);
+                tracing::debug!(peer, error = %e, "vote broadcast failed");
+            }
         }
     }
 }
@@ -109,9 +119,16 @@ pub async fn run_voter(state: Arc<AppState>, identity: Identity, interval: Durat
             }
             vote
         };
-        for peer in &state.peers {
+        for peer in state.peer_health.due(&state.peers) {
             let url = format!("{}/v1/vote", peer.trim_end_matches('/'));
-            let _ = reqwest::Client::new().post(&url).json(&vote).send().await;
+            let started = Instant::now();
+            match reqwest::Client::new().post(&url).json(&vote).send().await {
+                Ok(_) => state.peer_health.success(&peer, started.elapsed()),
+                Err(error) => {
+                    state.peer_health.failure(&peer);
+                    tracing::debug!(peer, %error, "vote gossip failed");
+                }
+            }
         }
     }
 }
@@ -122,15 +139,28 @@ pub async fn run_sync(state: Arc<AppState>, interval: Duration) {
     let mut ticker = tokio::time::interval(interval);
     loop {
         ticker.tick().await;
-        for peer in &state.peers {
+        for peer in state.peer_health.due(&state.peers) {
             let next = state.chain.read().await.height() + 1;
             let url = format!("{}/v1/blocks/from/{}", peer.trim_end_matches('/'), next);
-            let blocks: Vec<Block> = match client.get(&url).send().await {
-                Ok(response) => match response.json().await {
-                    Ok(blocks) => blocks,
-                    Err(_) => continue,
-                },
-                Err(_) => continue,
+            let started = Instant::now();
+            let response = match client.get(&url).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    state.peer_health.failure(&peer);
+                    tracing::debug!(peer, %error, "block sync request failed");
+                    continue;
+                }
+            };
+            let blocks: Vec<Block> = match response.json().await {
+                Ok(blocks) => {
+                    state.peer_health.success(&peer, started.elapsed());
+                    blocks
+                }
+                Err(error) => {
+                    state.peer_health.failure(&peer);
+                    tracing::debug!(peer, %error, "block sync response was invalid");
+                    continue;
+                }
             };
             for block in blocks {
                 let mut chain = state.chain.write().await;
@@ -152,6 +182,24 @@ pub async fn remote_nonce(rpc: &str, address: &str) -> Result<u64> {
     let url = format!("{}/v1/account/{}", rpc.trim_end_matches('/'), address);
     let value: serde_json::Value = reqwest::get(&url).await?.json().await?;
     Ok(value.get("nonce").and_then(|n| n.as_u64()).unwrap_or(0))
+}
+
+/// Submit a signed transaction to a remote node's gossip route.
+///
+/// Gossip is self-authenticating, so this works when the node has an RPC bearer
+/// token and the relay does not share it.
+pub async fn submit_gossip_tx(
+    rpc: &str,
+    tx: &nocturne_chain::SignedTx,
+) -> Result<serde_json::Value> {
+    let url = format!("{}/v1/gossip/tx", rpc.trim_end_matches('/'));
+    let response = reqwest::Client::new().post(&url).json(tx).send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        anyhow::bail!("transaction rejected ({status}): {body}");
+    }
+    Ok(response.json().await.unwrap_or_else(|_| json!({})))
 }
 
 /// Submit a signed transaction to a remote node.

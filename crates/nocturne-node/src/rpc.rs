@@ -48,6 +48,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/tx/bid", post(bid_tx))
         .route("/v1/mempool", get(mempool))
         .route("/v1/tx", post(submit_tx))
+        .route("/v1/gossip/tx", post(gossip_tx))
         .route("/v1/vote", post(submit_vote))
         .route("/v1/block", post(submit_block))
         .layer(
@@ -267,7 +268,7 @@ async fn block_at(
 #[derive(Serialize)]
 struct AccountResponse {
     address: String,
-    balance: u64,
+    balance: u128,
     nonce: u64,
     stake: u64,
     unbonding: u64,
@@ -357,7 +358,7 @@ struct EarningsChannel {
 #[derive(Serialize)]
 struct EarningsResponse {
     address: String,
-    balance: u64,
+    balance: u128,
     stake: u64,
     earned: u64,
     claimed_this_epoch: u64,
@@ -726,8 +727,49 @@ async fn submit_tx(
     if pool.iter().any(|existing| existing.hash() == tx.hash()) {
         return Ok(Json(json!({ "status": "duplicate" })));
     }
-    pool.push(tx);
-    Ok(Json(json!({ "status": "accepted", "mempool": pool.len() })))
+    pool.push(tx.clone());
+    let depth = pool.len();
+    drop(pool);
+    broadcast_tx(&state, &tx).await;
+    Ok(Json(json!({ "status": "accepted", "mempool": depth })))
+}
+
+/// Peer-to-peer transaction gossip. Signatures and state checks run before the
+/// transaction enters the pool, so an unauthenticated peer cannot inject junk.
+async fn gossip_tx(
+    State(state): State<Arc<AppState>>,
+    Json(tx): Json<SignedTx>,
+) -> ApiResult<Value> {
+    {
+        let chain = state.chain.read().await;
+        chain
+            .validate_tx(&tx)
+            .map_err(|e| bad_request(format!("transaction rejected: {e}")))?;
+        let mut pool = state.mempool.write().await;
+        if pool.iter().any(|existing| existing.hash() == tx.hash()) {
+            return Ok(Json(json!({ "status": "duplicate" })));
+        }
+        if pool.len() >= nocturne_chain::params::MAX_BLOCK_TXS * 4 {
+            return Err(bad_request("mempool is full"));
+        }
+        pool.push(tx.clone());
+    }
+    broadcast_tx(&state, &tx).await;
+    Ok(Json(json!({ "status": "accepted" })))
+}
+
+async fn broadcast_tx(state: &Arc<AppState>, tx: &SignedTx) {
+    let peers = state.peers.clone();
+    if peers.is_empty() {
+        return;
+    }
+    let client = reqwest::Client::new();
+    for peer in peers {
+        let url = format!("{}/v1/gossip/tx", peer.trim_end_matches('/'));
+        if let Err(error) = client.post(&url).json(tx).send().await {
+            tracing::debug!(peer, %error, "transaction gossip failed");
+        }
+    }
 }
 
 async fn submit_vote(

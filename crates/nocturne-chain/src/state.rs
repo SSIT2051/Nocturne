@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::ChainError;
 use crate::params::{
     boost_multiplier_pct, epoch_emission, epoch_of, relay_epoch_capacity_bytes, Region,
-    BID_VALID_BLOCKS, BOOSTER_SHARE_PCT, BOOST_LOCK_BLOCKS, GEO_PROBE_CHALLENGE_BLOCKS,
-    GEO_PROBE_SLASH_PCT, MARKET_FLOOR_PRICE, MAX_CHANNEL_EPOCHS, MAX_CLAIM_PER_EPOCH,
-    MAX_ENDPOINT_LEN, MAX_RELAY_PRICE, MAX_SUPPLY, MIN_RELAY_PRICE, MIN_VALIDATOR_STAKE,
-    PREMIUM_BURN_PCT, PREMIUM_POOL_PCT, RELAY_SLASH_BURN_PCT, UNBONDING_BLOCKS,
+    BID_VALID_BLOCKS, BOOST_LOCK_BLOCKS, GEO_PROBE_CHALLENGE_BLOCKS, GEO_PROBE_SLASH_PCT,
+    MARKET_FLOOR_PRICE, MAX_CHANNEL_EPOCHS, MAX_CLAIM_PER_EPOCH, MAX_ENDPOINT_LEN, MAX_RELAY_PRICE,
+    MAX_SUPPLY, MIN_RELAY_PRICE, MIN_VALIDATOR_STAKE, PREMIUM_BURN_PCT, PREMIUM_POOL_PCT,
+    RELAY_SLASH_BURN_PCT, RELAY_UNBONDING_BLOCKS, UNBONDING_BLOCKS,
 };
 use crate::tx::{FraudProof, SignedTx, TxKind};
 
@@ -30,7 +30,7 @@ pub struct Account {
     /// Ed25519 public key, bound to the address on first use.
     pub pubkey: [u8; 32],
     /// Spendable balance.
-    pub balance: u64,
+    pub balance: u128,
     /// Next expected transaction nonce.
     pub nonce: u64,
     /// Active validator stake.
@@ -350,7 +350,7 @@ impl State {
     }
 
     /// Spendable balance, or zero for an unknown account.
-    pub fn balance(&self, address: &Address) -> u64 {
+    pub fn balance(&self, address: &Address) -> u128 {
         self.accounts.get(address).map(|a| a.balance).unwrap_or(0)
     }
 
@@ -404,7 +404,7 @@ impl State {
         let account = self.accounts.entry(address).or_default();
         account.balance = account
             .balance
-            .checked_add(amount)
+            .checked_add(amount as u128)
             .ok_or(ChainError::Overflow)?;
         Ok(())
     }
@@ -444,7 +444,7 @@ impl State {
             };
             paid = paid.saturating_add(share);
             if let Some(account) = self.accounts.get_mut(owner) {
-                account.balance = account.balance.saturating_add(share);
+                account.balance = account.balance.saturating_add(share as u128);
             }
         }
     }
@@ -460,7 +460,7 @@ impl State {
         for (key, amount) in expired {
             self.boosts.remove(&key);
             if let Some(account) = self.accounts.get_mut(&key.owner) {
-                account.balance = account.balance.saturating_add(amount);
+                account.balance = account.balance.saturating_add(amount as u128);
             }
         }
     }
@@ -476,7 +476,7 @@ impl State {
         for (bidder, bid) in expired {
             self.bids.remove(&bidder);
             if let Some(account) = self.accounts.get_mut(&bidder) {
-                account.balance = account.balance.saturating_add(bid.escrow());
+                account.balance = account.balance.saturating_add(bid.escrow() as u128);
             }
         }
         if !self.bids.is_empty() || height % crate::params::EPOCH_BLOCKS == 0 {
@@ -526,7 +526,7 @@ impl State {
     pub fn settle_unbonding(&mut self, height: u64) {
         for account in self.accounts.values_mut() {
             if account.unbonding > 0 && account.unbonding_until <= height {
-                account.balance = account.balance.saturating_add(account.unbonding);
+                account.balance = account.balance.saturating_add(account.unbonding as u128);
                 account.unbonding = 0;
                 account.unbonding_until = 0;
             }
@@ -571,7 +571,7 @@ impl State {
             .fee
             .checked_add(signed.tx.transfer_value())
             .ok_or(ChainError::Overflow)?;
-        if balance < required {
+        if balance < required as u128 {
             return Err(ChainError::InsufficientBalance);
         }
         let height = self.height;
@@ -708,7 +708,7 @@ impl State {
         self.bind(sender, signed.signer)?;
         {
             let account = self.accounts.get_mut(&sender).expect("bound above");
-            account.balance -= required;
+            account.balance -= required as u128;
             account.nonce += 1;
         }
         self.burned = self.burned.saturating_add(self.base_fee as u128);
@@ -732,7 +732,12 @@ impl State {
                     .ok_or(ChainError::Overflow)?;
             }
             TxKind::Unstake { amount } => {
-                let unlock = height.saturating_add(UNBONDING_BLOCKS);
+                let unbonding = if self.relays.contains_key(&sender) {
+                    RELAY_UNBONDING_BLOCKS
+                } else {
+                    UNBONDING_BLOCKS
+                };
+                let unlock = height.saturating_add(unbonding);
                 let account = self.accounts.get_mut(&sender).expect("exists");
                 account.stake -= amount;
                 account.unbonding = account.unbonding.saturating_add(*amount);
@@ -798,7 +803,7 @@ impl State {
                 // keeping it.
                 if let Some(previous) = self.bids.remove(&sender) {
                     if let Some(account) = self.accounts.get_mut(&sender) {
-                        account.balance = account.balance.saturating_add(previous.escrow());
+                        account.balance = account.balance.saturating_add(previous.escrow() as u128);
                     }
                 }
                 self.bids.insert(
@@ -917,32 +922,20 @@ impl State {
         if claimed.saturating_add(amount) > MAX_CLAIM_PER_EPOCH {
             return Err(ChainError::ClaimLimit);
         }
-        if self.reward_pool < amount as u128 {
-            return Err(ChainError::EmptyRewardPool);
-        }
         Ok(())
     }
 
+    /// Tier-1 traffic is free: a valid receipt proves work and raises
+    /// reputation, but it does not move NOCT. Paid traffic is settled through
+    /// a Tier-2 escrow channel.
     fn apply_claim(&mut self, sender: Address, receipt: &nocturne_tunnel::Receipt, amount: u64) {
         let current_epoch = epoch_of(self.height);
-        self.reward_pool -= amount as u128;
         self.used_receipts.insert(receipt.id());
         if self.epoch_index != current_epoch {
             self.epoch_index = current_epoch;
             self.epoch_bytes = 0;
         }
         self.epoch_bytes = self.epoch_bytes.saturating_add(receipt.total_bytes());
-
-        let multiplier = self.boost_multiplier_of(&sender);
-        let boosted =
-            amount.saturating_mul(multiplier.saturating_sub(100)) / 100 * BOOSTER_SHARE_PCT / 100;
-        // A boost can never take more than half of a relay's receipts, otherwise
-        // locking capital would be a way to capture the network's payments.
-        let booster_cut = boosted.min(amount / 2);
-        let to_relay = amount - booster_cut;
-        if booster_cut > 0 {
-            self.pay_boosters(&sender, booster_cut);
-        }
 
         let relay = self.relays.get_mut(&sender).expect("checked");
         let claimed = if relay.epoch == current_epoch {
@@ -952,13 +945,7 @@ impl State {
         };
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(amount);
-        relay.earned = relay.earned.saturating_add(amount);
         relay.reputation.observe(true, self.height);
-        let account = self
-            .accounts
-            .get_mut(&sender)
-            .expect("relay has an account");
-        account.balance = account.balance.saturating_add(to_relay);
     }
 
     fn validate_settle(
@@ -1051,6 +1038,16 @@ impl State {
             .and_modify(|bytes| *bytes = bytes.saturating_add(bytes_delta))
             .or_insert(bytes_delta);
 
+        let multiplier = self.boost_multiplier_of(&sender);
+        let boosted = relay_share.saturating_mul(multiplier.saturating_sub(100)) / 100
+            * crate::params::BOOSTER_SHARE_PCT
+            / 100;
+        let booster_cut = boosted.min(relay_share / 2);
+        if booster_cut > 0 {
+            self.pay_boosters(&sender, booster_cut);
+        }
+        let relay_net = relay_share - booster_cut;
+
         let relay = self.relays.get_mut(&sender).expect("checked");
         let claimed = if relay.epoch == current_epoch {
             relay.claimed_this_epoch
@@ -1059,12 +1056,12 @@ impl State {
         };
         relay.epoch = current_epoch;
         relay.claimed_this_epoch = claimed.saturating_add(delta);
-        relay.earned = relay.earned.saturating_add(relay_share);
+        relay.earned = relay.earned.saturating_add(relay_net);
         let account = self
             .accounts
             .get_mut(&sender)
             .expect("relay has an account");
-        account.balance = account.balance.saturating_add(relay_share);
+        account.balance = account.balance.saturating_add(relay_net as u128);
     }
 
     fn validate_close(&self, sender: Address, channel_id: &[u8; 32]) -> Result<(), ChainError> {
@@ -1277,9 +1274,7 @@ impl State {
                     };
                     paid = paid.saturating_add(share);
                     if let Some(account) = self.accounts.get_mut(address) {
-                        account.balance = account
-                            .balance
-                            .saturating_add(u64::try_from(share).unwrap_or(u64::MAX));
+                        account.balance = account.balance.saturating_add(share);
                     }
                 }
             }
@@ -1310,7 +1305,7 @@ impl State {
                 .ok_or(ChainError::NotAValidator)?;
             account.balance = account
                 .balance
-                .checked_add(fees)
+                .checked_add(fees as u128)
                 .ok_or(ChainError::Overflow)?;
         }
         Ok(0)
@@ -1321,7 +1316,7 @@ impl State {
         self.accounts
             .get(address)
             .map(|a| {
-                (a.balance as u128)
+                a.balance
                     .saturating_add(a.stake as u128)
                     .saturating_add(a.unbonding as u128)
             })

@@ -16,10 +16,12 @@ use std::thread;
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use nocturne_chain::{SignedTx, Tx, TxKind};
 use nocturne_crypto::{Identity, StaticKey};
 use nocturne_tun::device::FdDevice;
 use nocturne_tun::TunStats;
 use nocturne_tunnel::{serve_relay, serve_socks, ClientConfig, RelayConfig, RelayStats};
+use nocturne_wal::DurableQueue;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -255,6 +257,8 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelay
     _class: JClass,
     phrase: JString,
     account: JString,
+    node_url: JString,
+    wal_dir: JString,
     port: jint,
     price_per_mb: jint,
 ) -> jstring {
@@ -263,6 +267,8 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelay
     };
     let phrase = read(&mut env, phrase).unwrap_or_default();
     let account = read(&mut env, account).unwrap_or_default();
+    let node_url = read(&mut env, node_url).unwrap_or_default();
+    let wal_dir = read(&mut env, wal_dir).unwrap_or_default();
 
     // The phrase is the device's identity, so receipts sign under an address
     // the user can restore on another machine.
@@ -290,15 +296,53 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelay
     };
 
     let cfg = Arc::new(RelayConfig::new(
-        identity,
+        identity.clone(),
         static_key,
         price_per_mb.max(1) as u64,
     ));
     let stats = Arc::new(RelayStats::default());
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let wal = match DurableQueue::<TxKind>::new(&wal_dir) {
+        Ok(wal) => Arc::new(wal),
+        Err(error) => {
+            tracing::warn!(%error, "cannot open the hosted-claim WAL");
+            return std::ptr::null_mut();
+        }
+    };
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let claim_notify = notify.clone();
+    let claim_wal = wal.clone();
+    let claim_node = node_url.clone();
 
     rt.spawn(serve_relay(listener, cfg, stats.clone(), tx));
-    rt.spawn(async move { while rx.recv().await.is_some() {} });
+    rt.spawn(async move {
+        while let Some(settlement) = rx.recv().await {
+            let kind = match (settlement.voucher, settlement.receipt) {
+                (Some(voucher), _) => TxKind::SettleChannel {
+                    channel_id: voucher.channel_id,
+                    voucher,
+                },
+                (None, Some(receipt)) => TxKind::ClaimRelay { receipt },
+                (None, None) => continue,
+            };
+            if let Err(error) = claim_wal.enqueue(&kind).await {
+                tracing::warn!(%error, node = %claim_node, "cannot persist a hosted claim");
+            } else {
+                claim_notify.notify_one();
+            }
+        }
+    });
+
+    rt.spawn(async move {
+        let submit_lock = tokio::sync::Mutex::new(());
+        loop {
+            drain_hosted_claims(&wal, &node_url, &identity, &submit_lock).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                _ = notify.notified() => {}
+            }
+        }
+    });
 
     if let Ok(mut guard) = host_slot().lock() {
         *guard = Some(RelayHost {
@@ -311,6 +355,82 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeRelay
     env.new_string(address)
         .map(|text| text.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+async fn drain_hosted_claims(
+    wal: &DurableQueue<TxKind>,
+    node_url: &str,
+    identity: &Identity,
+    submit_lock: &tokio::sync::Mutex<()>,
+) {
+    let pending = match wal.pending().await {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the hosted-claim WAL");
+            return;
+        }
+    };
+    for (path, kind) in pending {
+        let _guard = submit_lock.lock().await;
+        let Ok(current) = fetch_nonce(node_url, &identity.address().to_string()).await else {
+            break;
+        };
+        let fee = fee_for(node_url).await;
+        let signed = SignedTx::sign(Tx::new(current, fee, kind), identity);
+        match submit_remote(node_url, &signed).await {
+            Ok(()) => {
+                let _ = wal.remove(&path).await;
+            }
+            Err(error) => {
+                tracing::debug!(%error, "hosted claim submission deferred");
+                break;
+            }
+        }
+    }
+}
+
+async fn fetch_nonce(node_url: &str, address: &str) -> Result<u64, String> {
+    let url = format!("{}/v1/account/{}", node_url.trim_end_matches('/'), address);
+    let value: serde_json::Value = reqwest::get(&url)
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(value
+        .get("nonce")
+        .and_then(|nonce| nonce.as_u64())
+        .unwrap_or(0))
+}
+
+async fn fee_for(node_url: &str) -> u64 {
+    let url = format!("{}/v1/status", node_url.trim_end_matches('/'));
+    match reqwest::get(&url).await {
+        Ok(response) => match response.json::<serde_json::Value>().await {
+            Ok(value) => value
+                .get("base_fee")
+                .and_then(|fee| fee.as_u64())
+                .unwrap_or(0)
+                .max(1),
+            Err(_) => 1,
+        },
+        Err(_) => 1,
+    }
+}
+
+async fn submit_remote(node_url: &str, signed: &SignedTx) -> Result<(), String> {
+    let url = format!("{}/v1/gossip/tx", node_url.trim_end_matches('/'));
+    let response = reqwest::Client::new()
+        .post(&url)
+        .json(signed)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(response.text().await.unwrap_or_default())
+    }
 }
 
 /// Stop serving peers and drop the runtime that owned the listener.

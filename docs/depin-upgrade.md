@@ -11,8 +11,8 @@ deployment must preserve.
   circulating supply, not to gross minted tokens.
 * `State::begin_block` computes the epoch emission, clamps it to the remaining
   headroom, and only then adds it. A mint can never cross `MAX_SUPPLY`.
-* Aggregate stake, reward pool, fee pool and burns are `u128`; per-account
-  balances remain `u64` for wire compatibility.
+* Aggregate stake, reward pool, fee pool, burns and per-account balances are
+  all `u128`. The RPC exposes the same width.
 * `nocturne genesis` is the only supported way to create a chain. It writes a
   signed genesis block and a validator set; there is no implicit devnet genesis
   in a public deployment.
@@ -23,14 +23,15 @@ Every relay carries a `ReputationScore`:
 
 ```
 score in 0..=1000, starts at 500
-successful claim or healthy probe: +10
-failed or challenged probe:        -100
+successful free claim or healthy probe: +10
+failed or challenged probe:             -100
 selection weight = 50% + score/20
 ```
 
 The uptime multiplier (`0` or `100`) applies on top of the reputation weight.
 A relay with no samples is not punished for being new; it starts at 75% weight
-and earns its way up.
+and earns its way up. Free Tier-1 claims move reputation only; they never draw
+NOCT from the reward pool. Paid traffic is the only revenue path.
 
 ## Geo/latency probes
 
@@ -69,16 +70,41 @@ relay cannot unstake and keep earning. The devnet and wallet expose
 
 Tier-2 clients sign cumulative vouchers. The relay settles the latest voucher
 and the chain splits it 85% relay, 10% burned, 5% reward pool. The client
-rejects an inflated receipt; the relay rejects an inflated voucher. Self-dealing
-is negative-sum (15% loss per settlement).
+rejects an inflated receipt and an inflated voucher before signing; the relay
+rejects an inflated voucher. Self-dealing is negative-sum (15% loss per
+settlement).
 
-## Durable relay WAL
+A voucher uses the exact signing domain `NOCT_VOUCHER_V1` and a 32-byte
+`session_id` derived from the handshake transcript. The domain and session
+width are part of the wire format, so a voucher from another protocol cannot
+be replayed.
 
-Before submitting a claim or settlement the relay writes the signed
+## Relay unbonding
+
+An ordinary `Unstake` releases after 100 blocks. A registered relay stays
+bonded for 14 epochs (`RELAY_UNBONDING_BLOCKS = 14 * 720`). The longer window
+covers the receipt and channel challenge periods, so a relay cannot exit and
+leave stale claims behind.
+
+## Two-proxy and validation topology
+
+`nocturne relay --upstream <addr> --upstream-identity <hex> --upstream-static
+<hex>` forwards sessions through a second relay. `nocturne validate --listen
+<addr> --rpc <url>` is a stateless validation service that checks transaction
+and voucher signatures before forwarding to the node. A relay can point
+`--validation-server` at it instead of submitting directly.
+
+## Durable WAL
+
+`nocturne-wal` is a content-addressed queue shared by relays and hosted
+clients. Before submitting a claim or settlement the relay writes the signed
 transaction to `data_dir/wal/<hash>.tx`. A successful RPC call removes it; an
-outage leaves it and a background loop retries with the same transaction.
-Nonces are allocated under the settlement mutex, so a retry cannot race a new
-claim.
+outage leaves it and a background loop retries.
+
+The desktop and Android hosted relays persist the settlement intent (`TxKind`)
+rather than a pre-signed transaction. They fetch the nonce and fee when the
+queue drains, so a delayed item cannot leave a nonce gap. The queue is
+idempotent: enqueueing the same intent twice produces one file.
 
 ## Authentication
 
@@ -88,6 +114,19 @@ claim.
   The client signs `nocturne/auth:<challenge>` and sends address, public key
   and signature. The challenge is single use and expires in 60 seconds. The
   token is read-only because the node never holds the key.
+
+## Multi-process consensus and peers
+
+`nocturne genesis --validators N --key-dir <dir>` creates a chain with N
+validators and one seed file per validator. Each `nocturne node` process loads
+its own chain file, proposes on its turn and exchanges blocks, votes and
+transactions with `--peer`. `scripts/multinode.sh` starts three independent
+processes and asserts that all three advance, finalize and stay within two
+blocks of each other.
+
+`PeerManager` tracks consecutive failures, exponential backoff (one second to
+one minute) and last latency. Sync, block/vote gossip and transaction gossip
+skip a backed-off peer instead of hammering it.
 
 ## Network hardening
 
@@ -99,11 +138,12 @@ claim.
 ## Verification
 
 ```
-cargo test --workspace --exclude nocturne-desktop   # 155 tests
+cargo test --workspace --exclude nocturne-desktop   # 167 tests
 cargo clippy --workspace --exclude nocturne-desktop --all-targets
-./scripts/verify.sh                                 # 28 live checks
+./scripts/verify.sh                                 # 36 live checks
 ```
 
-The live checks cover the free tunnel, SG premium escrow with the 85/10/5
-split, the earnings endpoint, reputation/region in `/v1/relays`, and a genesis
-bootstrap that starts with its validator.
+The live checks cover the free tunnel, SG and EU premium escrow with the
+85/10/5 split, the earnings endpoint, reputation/region in `/v1/relays`, a
+genesis bootstrap, and three independent node processes that converge and
+finalize.

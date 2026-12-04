@@ -113,9 +113,9 @@ A claim is a transaction carrying a receipt. Validation, in order:
 5. `amount` is within the per-epoch cap for that relay.
 6. The receipt id has not been claimed before.
 
-Payment comes from the reward pool, not from the client's balance, so a client
-cannot be drained by a forged receipt and a relay cannot mint tokens. A relay
-that has unstaked below its region minimum cannot claim.
+A free claim raises the relay's `ReputationScore`; it does not move NOCT from
+the reward pool or from the client. Paid sessions settle through Tier-2 escrow
+channels. A relay that has unstaked below its region minimum cannot claim.
 
 ## Payment vouchers and escrow channels (Tier 2)
 
@@ -132,7 +132,8 @@ bytes_up, bytes_down, amount,
 client, relay, client_pubkey, client_sig
 ```
 
-The client signs it. `amount = ceil((bytes_up + bytes_down) / 1 MiB) *
+`session_id` is 32 bytes from the handshake transcript, and the signing domain
+is exactly `NOCT_VOUCHER_V1`. The client signs it. `amount = ceil((bytes_up + bytes_down) / 1 MiB) *
 price_per_mb`, using the relay's advertised price. The client, not the relay,
 decides the counters, so a relay cannot inflate a voucher. The relay replies
 with a `VoucherAck` over the same channel and sequence. Two different
@@ -187,9 +188,9 @@ Transaction kinds:
 | --- | --- |
 | `Transfer` | move balance |
 | `Stake` | lock funds, gain voting weight |
-| `Unstake` | begin unbonding, funds return after 100 blocks |
+| `Unstake` | begin unbonding; 100 blocks, or 14 epochs for a registered relay |
 | `RegisterRelay` | publish endpoint, price, capacity, region and pinning keys |
-| `ClaimRelay` | pay a countersigned receipt from the reward pool |
+| `ClaimRelay` | verify a countersigned receipt and raise relay reputation |
 | `Boost` | lock tokens behind a relay for selection weight |
 | `Bid` | escrow a bandwidth reservation at a price ceiling |
 | `OpenChannel` | fund a Tier-2 escrow channel |
@@ -201,6 +202,24 @@ Transaction kinds:
 
 `RegisterRelay` requires `identity_key` to derive the sender address. A relay
 therefore cannot advertise a key it does not control.
+
+## Peer gossip and two-proxy paths
+
+A node started with `--peer <url>` broadcasts proposed blocks, votes and
+accepted transactions to its peers. `/v1/gossip/tx` accepts a signed
+transaction from a peer, validates it, adds it to the mempool and rebroadcasts
+once. `/v1/blocks/from/:height` lets a lagging node catch up.
+
+A relay can forward a session to a second relay with `--upstream`. The entry
+relay authenticates the client, opens a client session to the exit relay and
+pumps frames between the two. The exit relay sees the entry relay as its client
+and settles its own receipt; the entry relay issues the receipt the end client
+countersigns. Chained sessions are free Tier-1 paths; they do not carry client
+vouchers.
+
+`nocturne validate` is a stateless validation server for a relay to submit
+claims through. It verifies the transaction signature and forwards accepted
+transactions to the node.
 
 ## Auth and read APIs
 

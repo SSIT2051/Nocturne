@@ -5,14 +5,17 @@
 //! snapshot through `Arc<Mutex<Shared>>`; the window polls the snapshot.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nocturne_chain::{SignedTx, Tx, TxKind};
 use nocturne_crypto::{identity_from_phrase, static_key_from_phrase, Identity, StaticKey};
 use nocturne_tunnel::{
     serve_relay, serve_socks_with, ClientConfig, ClientPolicy, Receipt, RelayConfig, RelaySnapshot,
     RelayStats,
 };
+use nocturne_wal::DurableQueue;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -278,11 +281,33 @@ impl Engine {
     }
 
     /// Serve other clients from this machine while the tunnel is not in use.
-    pub fn start_hosting(&mut self, phrase: String, account: String, port: u16, price_per_mb: u64) {
+    pub fn start_hosting(
+        &mut self,
+        phrase: String,
+        account: String,
+        node_url: String,
+        port: u16,
+        price_per_mb: u64,
+    ) {
         let (identity, static_key) = match parse_identity(&phrase, &account) {
             Ok(keys) => keys,
             Err(e) => {
                 self.shared.lock().unwrap().fail(e);
+                return;
+            }
+        };
+
+        let wal_dir = dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("nocturne")
+            .join("host-wal");
+        let wal = match DurableQueue::<TxKind>::new(&wal_dir) {
+            Ok(wal) => Arc::new(wal),
+            Err(error) => {
+                self.shared
+                    .lock()
+                    .unwrap()
+                    .fail(format!("cannot open the hosted-claim WAL: {error}"));
                 return;
             }
         };
@@ -301,7 +326,7 @@ impl Engine {
                 }
             };
 
-            let cfg = Arc::new(RelayConfig::new(identity, static_key, price_per_mb));
+            let cfg = Arc::new(RelayConfig::new(identity.clone(), static_key, price_per_mb));
             let stats = Arc::new(RelayStats::default());
             let (tx, mut rx) = mpsc::channel::<nocturne_tunnel::Settlement>(16);
 
@@ -323,14 +348,52 @@ impl Engine {
                 }
             });
 
-            // Settlements stay in memory for this session; claiming them is the
-            // node's job, so draining the channel keeps the relay moving.
             let settlement_shared = shared.clone();
+            let settlement_identity = identity;
+            let claim_wal = wal.clone();
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let claim_notify = notify.clone();
             tokio::spawn(async move {
                 while let Some(settlement) = rx.recv().await {
                     if let Some(tunnel) = settlement_shared.lock().unwrap().tunnel.as_mut() {
                         tunnel.sessions += 1;
                         tunnel.bytes += settlement.total_bytes();
+                    }
+                    let kind = match (settlement.voucher, settlement.receipt) {
+                        (Some(voucher), _) => TxKind::SettleChannel {
+                            channel_id: voucher.channel_id,
+                            voucher,
+                        },
+                        (None, Some(receipt)) => TxKind::ClaimRelay { receipt },
+                        (None, None) => continue,
+                    };
+                    if let Err(error) = claim_wal.enqueue(&kind).await {
+                        settlement_shared
+                            .lock()
+                            .unwrap()
+                            .fail(format!("cannot persist a hosted claim: {error}"));
+                    } else {
+                        claim_notify.notify_one();
+                    }
+                }
+            });
+
+            let retry_shared = shared.clone();
+            let retry_identity = settlement_identity;
+            tokio::spawn(async move {
+                let submit_lock = tokio::sync::Mutex::new(());
+                loop {
+                    drain_hosted_claims(
+                        &wal,
+                        &node_url,
+                        &retry_identity,
+                        &submit_lock,
+                        &retry_shared,
+                    )
+                    .await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = notify.notified() => {}
                     }
                 }
             });
@@ -350,6 +413,90 @@ impl Engine {
         state.host_addr = None;
         state.note("not serving peers");
     }
+}
+
+async fn drain_hosted_claims(
+    wal: &DurableQueue<TxKind>,
+    node_url: &str,
+    identity: &Identity,
+    submit_lock: &tokio::sync::Mutex<()>,
+    shared: &Mutex<Shared>,
+) {
+    let pending = match wal.pending().await {
+        Ok(pending) => pending,
+        Err(error) => {
+            shared
+                .lock()
+                .unwrap()
+                .fail(format!("cannot read the hosted-claim WAL: {error}"));
+            return;
+        }
+    };
+    for (path, kind) in pending {
+        let _guard = submit_lock.lock().await;
+        let Ok(current) = fetch_nonce(node_url, &identity.address().to_string()).await else {
+            break;
+        };
+        let fee = fee_for(node_url).await;
+        let signed = SignedTx::sign(Tx::new(current, fee, kind), identity);
+        match submit_remote(node_url, &signed).await {
+            Ok(()) => {
+                let _ = wal.remove(&path).await;
+            }
+            Err(error) => {
+                shared
+                    .lock()
+                    .unwrap()
+                    .fail(format!("claim submission failed: {error}"));
+                break;
+            }
+        }
+    }
+}
+
+async fn fetch_nonce(node_url: &str, address: &str) -> Result<u64, String> {
+    let url = format!("{}/v1/account/{}", node_url.trim_end_matches('/'), address);
+    let response = reqwest::get(&url)
+        .await
+        .map_err(|e| format!("cannot reach {url}: {e}"))?;
+    let value: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("invalid account response: {e}"))?;
+    Ok(value
+        .get("nonce")
+        .and_then(|nonce| nonce.as_u64())
+        .unwrap_or(0))
+}
+
+async fn fee_for(node_url: &str) -> u64 {
+    let url = format!("{}/v1/status", node_url.trim_end_matches('/'));
+    match reqwest::get(&url).await {
+        Ok(response) => match response.json::<serde_json::Value>().await {
+            Ok(value) => value
+                .get("base_fee")
+                .and_then(|fee| fee.as_u64())
+                .unwrap_or(0)
+                .max(1),
+            Err(_) => 1,
+        },
+        Err(_) => 1,
+    }
+}
+
+async fn submit_remote(node_url: &str, signed: &SignedTx) -> Result<(), String> {
+    let url = format!("{}/v1/gossip/tx", node_url.trim_end_matches('/'));
+    let response = reqwest::Client::new()
+        .post(&url)
+        .json(signed)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach {url}: {e}"))?;
+    if !response.status().is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(body);
+    }
+    Ok(())
 }
 
 async fn fetch_relays(node_url: &str) -> Result<Vec<Relay>, String> {

@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use nocturne_chain::{Chain, SignedTx};
 
 use crate::auth::Sessions;
+use crate::peer::PeerManager;
 use tokio::sync::RwLock;
 
 /// Everything a running node shares between tasks.
@@ -22,6 +23,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Peers to gossip with.
     pub peers: Vec<String>,
+    /// Per-peer health, backoff and latency.
+    pub peer_health: PeerManager,
     /// Unlocked accounts, keyed by bearer token.
     pub sessions: Sessions,
     /// Optional bearer token required for mutating RPC calls.
@@ -83,6 +86,7 @@ impl AppState {
             mempool: RwLock::new(Vec::new()),
             data_dir,
             peers,
+            peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,
             rate: RateLimiter::default(),
@@ -105,6 +109,7 @@ impl AppState {
             mempool: RwLock::new(Vec::new()),
             data_dir,
             peers,
+            peer_health: PeerManager::default(),
             sessions: Sessions::default(),
             rpc_token,
             rate: RateLimiter::default(),

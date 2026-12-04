@@ -29,7 +29,7 @@ pub struct Receipt {
     /// Client Ed25519 public key, needed to check `client_sig` on chain.
     pub client_pubkey: [u8; 32],
     /// Session identifier from the handshake.
-    pub session_id: [u8; 16],
+    pub session_id: [u8; 32],
     /// Billing epoch the relay assigned the session to.
     pub epoch: u64,
     /// Bytes the client sent towards the destination.
@@ -160,7 +160,7 @@ mod tests {
             client: client.address(),
             relay_pubkey: relay.public_key(),
             client_pubkey: client.public_key(),
-            session_id: [7u8; 16],
+            session_id: [7u8; 32],
             epoch: 42,
             bytes_up: 1_000_000,
             bytes_down: 3_000_000,
@@ -228,7 +228,7 @@ mod tests {
         let (r, _, _) = signed();
         assert_eq!(r.id(), r.id());
         let (mut other, _, _) = signed();
-        other.session_id = [8u8; 16];
+        other.session_id = [8u8; 32];
         assert_ne!(r.id(), other.id());
     }
 

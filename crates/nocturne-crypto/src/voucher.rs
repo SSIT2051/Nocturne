@@ -25,7 +25,7 @@ pub struct PaymentVoucher {
     /// Escrow channel this voucher draws from.
     pub channel_id: [u8; 32],
     /// Session identifier from the handshake.
-    pub session_id: [u8; 16],
+    pub session_id: [u8; 32],
     /// Billing epoch the session belongs to.
     pub epoch: u64,
     /// Strictly increasing sequence number within the channel.
@@ -51,7 +51,7 @@ impl PaymentVoucher {
     /// The message the client signs.
     pub fn signing_message(&self) -> [u8; 32] {
         hash_parts(
-            "nocturne/voucher",
+            "NOCT_VOUCHER_V1",
             &[
                 &self.version.to_le_bytes(),
                 &self.channel_id,
@@ -70,7 +70,7 @@ impl PaymentVoucher {
 
     /// Stable identifier used for acknowledgement and fraud proofs.
     pub fn id(&self) -> [u8; 32] {
-        hash_domain("nocturne/voucher-id", &self.signing_message())
+        hash_domain("NOCT_VOUCHER_ID_V1", &self.signing_message())
     }
 
     /// Total metered bytes.
@@ -96,6 +96,21 @@ impl PaymentVoucher {
             &self.client_sig,
         )
         .map_err(|_| "client voucher signature is invalid".to_string())
+    }
+
+    /// Validate a voucher a client is about to countersign against its own
+    /// counters. A relay that presents a different byte count is rejected
+    /// before the client signs anything.
+    pub fn check_against(
+        &self,
+        bytes_up: u64,
+        bytes_down: u64,
+        price_per_mb: u64,
+    ) -> Result<(), String> {
+        if self.bytes_up != bytes_up || self.bytes_down != bytes_down {
+            return Err("voucher does not match the client's byte counters".into());
+        }
+        self.validate(price_per_mb)
     }
 
     /// Full validation, including that `amount` matches `bytes` at `price_per_mb`.
@@ -142,7 +157,7 @@ impl VoucherAck {
     /// The message the relay signs.
     pub fn signing_message(&self) -> [u8; 32] {
         hash_parts(
-            "nocturne/voucher-ack",
+            "NOCT_VOUCHER_ACK_V1",
             &[
                 &self.channel_id,
                 &self.seq.to_le_bytes(),
@@ -178,7 +193,7 @@ mod tests {
         let mut v = PaymentVoucher {
             version: VOUCHER_VERSION,
             channel_id: [3u8; 32],
-            session_id: [4u8; 16],
+            session_id: [4u8; 32],
             epoch: 9,
             seq: 1,
             bytes_up: 2_000_000,
@@ -203,6 +218,41 @@ mod tests {
         let back: PaymentVoucher = bincode::deserialize(&bytes).unwrap();
         assert_eq!(v, back);
         back.validate(500).unwrap();
+    }
+
+    #[test]
+    fn client_rejects_inflated_voucher() {
+        let client = Identity::generate();
+        let relay = Identity::generate();
+        let v = voucher(&client, &relay);
+        assert!(v.check_against(v.bytes_up + 1, v.bytes_down, 500).is_err());
+        assert!(v.check_against(v.bytes_up, v.bytes_down + 1, 500).is_err());
+        v.check_against(v.bytes_up, v.bytes_down, 500).unwrap();
+    }
+
+    #[test]
+    fn voucher_uses_the_exact_domain_and_32_byte_session_id() {
+        let client = Identity::generate();
+        let relay = Identity::generate();
+        let v = voucher(&client, &relay);
+        assert_eq!(v.session_id.len(), 32);
+        let expected = crate::hash::hash_parts(
+            "NOCT_VOUCHER_V1",
+            &[
+                &v.version.to_le_bytes(),
+                &v.channel_id,
+                &v.session_id,
+                &v.epoch.to_le_bytes(),
+                &v.seq.to_le_bytes(),
+                &v.bytes_up.to_le_bytes(),
+                &v.bytes_down.to_le_bytes(),
+                &v.amount.to_le_bytes(),
+                v.client.as_bytes(),
+                v.relay.as_bytes(),
+                &v.client_pubkey,
+            ],
+        );
+        assert_eq!(v.signing_message(), expected);
     }
 
     #[test]

@@ -188,7 +188,7 @@ pub fn run_with_stop<D: DeviceIo>(
             );
             if socket
                 .listen(IpListenEndpoint {
-                    addr: Some(IpAddress::Ipv4(address.into())),
+                    addr: Some(IpAddress::Ipv4(address)),
                     port,
                 })
                 .is_err()
@@ -259,8 +259,8 @@ pub fn run_with_stop<D: DeviceIo>(
                     let (IpAddress::Ipv4(remote_ip), IpAddress::Ipv4(local_ip)) =
                         (remote.addr, local.addr);
                     flows[index].key = Some(FlowKey {
-                        src: (Ipv4Addr::from(remote_ip.0), remote.port),
-                        dst: (Ipv4Addr::from(local_ip.0), local.port),
+                        src: (remote_ip, remote.port),
+                        dst: (local_ip, local.port),
                     });
                 }
                 stats.flows_opened.fetch_add(1, Ordering::Relaxed);
@@ -393,8 +393,8 @@ fn syn_tuple(packet: &[u8]) -> Option<FlowKey> {
         return None;
     }
     Some(FlowKey {
-        src: (ipv4.src_addr().into(), tcp.src_port()),
-        dst: (ipv4.dst_addr().into(), tcp.dst_port()),
+        src: (ipv4.src_addr(), tcp.src_port()),
+        dst: (ipv4.dst_addr(), tcp.dst_port()),
     })
 }
 
@@ -424,6 +424,7 @@ mod tests {
             max_seg_size: Some(1460),
             sack_permitted: false,
             sack_ranges: [None, None, None],
+            timestamp: None,
             payload: &[],
         };
         let ipv4 = Ipv4Repr {
@@ -532,7 +533,7 @@ mod tests {
         );
         socket
             .listen(IpListenEndpoint {
-                addr: Some(IpAddress::Ipv4(address.into())),
+                addr: Some(IpAddress::Ipv4(address)),
                 port,
             })
             .unwrap();

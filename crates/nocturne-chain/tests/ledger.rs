@@ -1,6 +1,6 @@
 //! Ledger and consensus behaviour, exercised through the public API.
 
-use nocturne_chain::params::{EPOCH_BLOCKS, UNBONDING_BLOCKS};
+use nocturne_chain::params::{EPOCH_BLOCKS, RELAY_UNBONDING_BLOCKS, UNBONDING_BLOCKS};
 use nocturne_chain::*;
 use nocturne_crypto::{expected_amount, Identity, PaymentVoucher, VoucherAck, VOUCHER_VERSION};
 use nocturne_tunnel::receipt::RECEIPT_VERSION;
@@ -84,9 +84,9 @@ fn transfer_moves_funds_and_pays_the_fee() {
 
     assert_eq!(
         f.chain.state.balance(&f.user.address()),
-        10_000 * UNIT - 100 * UNIT - UNIT
+        (10_000 * UNIT - 100 * UNIT - UNIT) as u128
     );
-    assert!(f.chain.state.balance(&recipient) >= 100 * UNIT);
+    assert!(f.chain.state.balance(&recipient) >= (100 * UNIT) as u128);
     assert_eq!(f.chain.height(), 1);
 }
 
@@ -130,7 +130,10 @@ fn staking_and_unbonding_follow_the_timeline() {
         f.chain.state.account(&f.user.address()).unwrap().stake,
         1_000 * UNIT
     );
-    assert_eq!(f.chain.state.balance(&f.user.address()), 9_000 * UNIT);
+    assert_eq!(
+        f.chain.state.balance(&f.user.address()),
+        (9_000 * UNIT) as u128
+    );
 
     let unstake = SignedTx::sign(
         Tx::new(
@@ -152,7 +155,36 @@ fn staking_and_unbonding_follow_the_timeline() {
     }
     let account = f.chain.state.account(&f.user.address()).unwrap();
     assert_eq!(account.unbonding, 0);
-    assert_eq!(account.balance, 10_000 * UNIT);
+    assert_eq!(account.balance, (10_000 * UNIT) as u128);
+}
+
+#[test]
+fn relay_unbonding_takes_fourteen_epochs() {
+    let mut f = fixture();
+    register_relay(&mut f);
+    let unstake = SignedTx::sign(
+        Tx::new(1, 0, TxKind::Unstake { amount: 100 * UNIT }),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![unstake]);
+    let account = f.chain.state.account(&f.relay.address()).unwrap().clone();
+    assert_eq!(account.unbonding, 100 * UNIT);
+    assert_eq!(
+        account.unbonding_until,
+        f.chain.height() - 1 + RELAY_UNBONDING_BLOCKS
+    );
+
+    let unlock = account.unbonding_until;
+    f.chain.state.settle_unbonding(unlock - 1);
+    assert_eq!(
+        f.chain.state.account(&f.relay.address()).unwrap().unbonding,
+        100 * UNIT
+    );
+    f.chain.state.settle_unbonding(unlock);
+    assert_eq!(
+        f.chain.state.account(&f.relay.address()).unwrap().unbonding,
+        0
+    );
 }
 
 #[test]
@@ -203,7 +235,7 @@ fn relay_registration_requires_stake_and_a_sane_price() {
         poor.address(),
         Account {
             pubkey: poor.public_key(),
-            balance: 10 * UNIT,
+            balance: (10 * UNIT) as u128,
             ..Default::default()
         },
     );
@@ -235,7 +267,7 @@ fn receipt_for(f: &Fixture, epoch: u64, price: u64, bytes: u64) -> Receipt {
         client: f.user.address(),
         relay_pubkey: f.relay.public_key(),
         client_pubkey: f.user.public_key(),
-        session_id: [3u8; 16],
+        session_id: [3u8; 32],
         epoch,
         bytes_up: bytes,
         bytes_down: bytes,
@@ -269,7 +301,7 @@ fn register_relay(f: &mut Fixture) {
 }
 
 #[test]
-fn a_countersigned_receipt_pays_the_relay_exactly_once() {
+fn a_countersigned_receipt_raises_reputation_without_paying() {
     let mut f = fixture();
     register_relay(&mut f);
     for _ in 0..5 {
@@ -294,11 +326,11 @@ fn a_countersigned_receipt_pays_the_relay_exactly_once() {
         &f.relay,
     );
     produce(&mut f.chain, &f.validators, vec![claim]);
-    assert_eq!(f.chain.state.balance(&f.relay.address()), before + expected);
-    assert_eq!(
-        f.chain.state.relays.get(&f.relay.address()).unwrap().earned,
-        expected
-    );
+    assert_eq!(f.chain.state.balance(&f.relay.address()), before);
+    let relay = f.chain.state.relays.get(&f.relay.address()).unwrap();
+    assert_eq!(relay.earned, 0);
+    assert_eq!(relay.reputation.score, ReputationScore::START + 10);
+    assert!(relay.claimed_this_epoch > 0);
 
     let replay = SignedTx::sign(Tx::new(2, 0, TxKind::ClaimRelay { receipt }), &f.relay);
     assert_eq!(
@@ -579,7 +611,10 @@ fn a_boost_raises_a_relays_weight_and_pays_the_booster() {
     // One BOOST_UNIT should double the relay's weight, and the escrow is held.
     assert_eq!(f.chain.state.boosted(&f.relay.address()), 1_000 * UNIT);
     assert_eq!(f.chain.state.boost_multiplier_of(&f.relay.address()), 200);
-    assert_eq!(f.chain.state.balance(&f.user.address()), 9_000 * UNIT);
+    assert_eq!(
+        f.chain.state.balance(&f.user.address()),
+        (9_000 * UNIT) as u128
+    );
 
     // Lock more than the cap allows and the weight stops at the ceiling.
     let huge = SignedTx::sign(
@@ -601,7 +636,7 @@ fn a_boost_raises_a_relays_weight_and_pays_the_booster() {
 }
 
 #[test]
-fn a_boost_takes_a_cut_of_the_relays_receipts() {
+fn a_boost_does_not_take_a_tier_one_receipt() {
     let mut f = fixture();
     register_relay(&mut f);
     for _ in 0..5 {
@@ -624,15 +659,22 @@ fn a_boost_takes_a_cut_of_the_relays_receipts() {
     let booster_before = f.chain.state.balance(&f.user.address());
     let relay_before = f.chain.state.balance(&f.relay.address());
     let receipt = receipt_for(&f, epoch_of(f.chain.height()), 1_000, 1_048_576);
-    let amount = receipt.amount();
     let claim = SignedTx::sign(Tx::new(1, 0, TxKind::ClaimRelay { receipt }), &f.relay);
     produce(&mut f.chain, &f.validators, vec![claim]);
 
-    // A 2x weight creates `amount` of extra revenue; boosters take 40% of that.
-    let to_booster = f.chain.state.balance(&f.user.address()) - booster_before;
-    let to_relay = f.chain.state.balance(&f.relay.address()) - relay_before;
-    assert_eq!(to_booster, amount * 2 / 5);
-    assert_eq!(to_booster + to_relay, amount);
+    // Tier-1 traffic is reputation-only; no balance moves for either party.
+    assert_eq!(f.chain.state.balance(&f.user.address()), booster_before);
+    assert_eq!(f.chain.state.balance(&f.relay.address()), relay_before);
+    assert_eq!(
+        f.chain
+            .state
+            .relays
+            .get(&f.relay.address())
+            .unwrap()
+            .reputation
+            .score,
+        ReputationScore::START + 10
+    );
 }
 
 #[test]
@@ -659,7 +701,10 @@ fn a_boost_escrow_returns_when_the_lock_expires() {
     assert_eq!(later.boosts.len(), 1, "the lock is still running");
     later.settle_boosts(until);
     assert!(later.boosts.is_empty());
-    assert_eq!(later.balance(&f.user.address()), locked + 500 * UNIT);
+    assert_eq!(
+        later.balance(&f.user.address()),
+        locked + (500 * UNIT) as u128
+    );
 }
 
 #[test]
@@ -693,7 +738,7 @@ fn bids_discover_a_bandwidth_price() {
         bider.address(),
         Account {
             pubkey: bider.public_key(),
-            balance: 1_000 * UNIT,
+            balance: (1_000 * UNIT) as u128,
             ..Default::default()
         },
     );
@@ -712,7 +757,10 @@ fn bids_discover_a_bandwidth_price() {
     probe.apply_tx(&high).unwrap();
     assert_eq!(probe.market.clearing_price_per_mb, 50);
     assert_eq!(probe.market.demand_mb, 110);
-    assert_eq!(probe.balance(&bider.address()), 1_000 * UNIT - 500);
+    assert_eq!(
+        probe.balance(&bider.address()),
+        (1_000 * UNIT - 500) as u128
+    );
 
     // More capacity than demand drags the price back to the floor.
     let mut roomy = probe.clone();
@@ -771,7 +819,7 @@ fn voucher_for(
     let mut voucher = PaymentVoucher {
         version: VOUCHER_VERSION,
         channel_id,
-        session_id: [9u8; 16],
+        session_id: [9u8; 32],
         epoch,
         seq,
         bytes_up: bytes / 2,
@@ -792,7 +840,10 @@ fn transfer_to_unseen_address_succeeds() {
     let fresh = Identity::generate();
     let tx = SignedTx::sign(transfer(fresh.address(), 250 * UNIT, 0, 0), &f.user);
     produce(&mut f.chain, &f.validators, vec![tx]);
-    assert_eq!(f.chain.state.balance(&fresh.address()), 250 * UNIT);
+    assert_eq!(
+        f.chain.state.balance(&fresh.address()),
+        (250 * UNIT) as u128
+    );
     assert!(f.chain.state.account(&fresh.address()).is_some());
 }
 
@@ -883,7 +934,7 @@ fn self_dealing_loses_fifteen_percent() {
         attacker_client.address(),
         Account {
             pubkey: attacker_client.public_key(),
-            balance: 1_000 * UNIT,
+            balance: (1_000 * UNIT) as u128,
             ..Default::default()
         },
     );
@@ -891,7 +942,7 @@ fn self_dealing_loses_fifteen_percent() {
         attacker_relay.address(),
         Account {
             pubkey: attacker_relay.public_key(),
-            balance: 100 * UNIT,
+            balance: (100 * UNIT) as u128,
             stake: PREMIUM_RELAY_STAKE,
             ..Default::default()
         },
@@ -1026,7 +1077,7 @@ fn premium_channel_settles_with_85_10_5_split() {
 
     assert_eq!(
         f.chain.state.balance(&f.relay.address()),
-        relay_before + amount * 85 / 100
+        relay_before + (amount * 85 / 100) as u128
     );
     assert_eq!(
         f.chain.state.burned,
@@ -1037,6 +1088,63 @@ fn premium_channel_settles_with_85_10_5_split() {
         pool_before + u128::from(amount) * 5 / 100
     );
     assert_eq!(f.chain.state.channels.get(&id).unwrap().settled, amount);
+}
+
+#[test]
+fn boosters_share_paid_channel_revenue() {
+    let mut f = fixture();
+    register(&mut f.chain, &f.validators, &f.relay, 1_000, 500, 0);
+    let relay = f.relay.clone();
+    let id = open_channel(&mut f, &relay, Region::Global, 100 * UNIT, 0);
+
+    let boost = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::Boost {
+                relay: f.relay.address(),
+                amount: 1_000 * UNIT,
+            },
+        ),
+        &f.user,
+    );
+    produce(&mut f.chain, &f.validators, vec![boost]);
+    let booster_before = f.chain.state.balance(&f.user.address());
+    let relay_before = f.chain.state.balance(&f.relay.address());
+
+    let voucher = voucher_for(
+        &f.user,
+        &f.relay,
+        id,
+        1,
+        4 * 1_048_576,
+        1_000,
+        epoch_of(f.chain.height() + 1),
+    );
+    let amount = voucher.amount as u64;
+    let settle = SignedTx::sign(
+        Tx::new(
+            1,
+            0,
+            TxKind::SettleChannel {
+                channel_id: id,
+                voucher,
+            },
+        ),
+        &f.relay,
+    );
+    produce(&mut f.chain, &f.validators, vec![settle]);
+
+    let relay_share = amount * 85 / 100;
+    let booster_cut = relay_share * 40 / 100;
+    assert_eq!(
+        f.chain.state.balance(&f.user.address()),
+        booster_before + booster_cut as u128
+    );
+    assert_eq!(
+        f.chain.state.balance(&f.relay.address()),
+        relay_before + (relay_share - booster_cut) as u128
+    );
 }
 
 #[test]
@@ -1153,7 +1261,7 @@ fn slash_relay_burns_half_and_rewards_the_whistleblower() {
     assert_eq!(f.chain.state.burned, burned_before + u128::from(half / 2));
     assert_eq!(
         f.chain.state.balance(&whistleblower.address()),
-        half - half / 2
+        (half - half / 2) as u128
     );
     assert!(!f.chain.state.relays.contains_key(&f.relay.address()));
     assert!(f.chain.state.slashed_relays.contains(&f.relay.address()));
@@ -1220,7 +1328,7 @@ fn premium_sg_channel_settles_with_85_10_5_split() {
 
     assert_eq!(
         f.chain.state.balance(&f.relay.address()),
-        relay_before + amount * 85 / 100
+        relay_before + (amount * 85 / 100) as u128
     );
     assert_eq!(
         f.chain.state.burned,
@@ -1388,7 +1496,7 @@ fn challenge_slashes_a_false_probe_reporter_and_zeroes_the_relay() {
     );
     assert_eq!(
         f.chain.state.balance(&f.validators[1].address()),
-        challenger_before + slash - slash / 2
+        challenger_before + (slash - slash / 2) as u128
     );
     let relay = f.chain.state.relays.get(&f.relay.address()).unwrap();
     assert_eq!(relay.uptime_sla_multiplier, 0);

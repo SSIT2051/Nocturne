@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 nocturne-crypto = { path = "../nocturne-crypto" }
 nocturne-tunnel = { path = "../nocturne-tunnel" }
 nocturne-tun = { path = "../nocturne-tun" }
+nocturne-chain = { path = "../nocturne-chain" }
+nocturne-wal = { path = "../nocturne-wal" }
+reqwest.workspace = true
 jni = "0.21"
 hex.workspace = true
 tokio = { workspace = true }

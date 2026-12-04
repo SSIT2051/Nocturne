@@ -34,6 +34,8 @@ pub use http_proxy::serve_http;
 pub use net::is_public_ip;
 pub use nocturne_crypto::receipt;
 pub use nocturne_crypto::Receipt;
-pub use relay::{serve_relay, serve_session, RelayConfig, RelaySnapshot, RelayStats, Settlement};
+pub use relay::{
+    serve_relay, serve_session, RelayConfig, RelaySnapshot, RelayStats, Settlement, UpstreamConfig,
+};
 pub use session::Session;
 pub use socks5::Target;

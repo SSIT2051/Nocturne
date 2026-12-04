@@ -211,7 +211,7 @@ impl std::fmt::Debug for ServerConfig {
 #[derive(Debug, Clone)]
 pub struct Session {
     /// Random session identifier, useful for receipts and logs.
-    pub session_id: [u8; 16],
+    pub session_id: [u8; 32],
     /// Peer Ed25519 identity.
     pub peer_identity: [u8; 32],
     /// Peer on-chain address.
@@ -488,11 +488,8 @@ fn derive_session(
     Ok((master, send_key, recv_key))
 }
 
-fn session_id(master: &[u8; 32], transcript: &[u8; 32]) -> [u8; 16] {
-    let digest = hash_parts("nocturne/session-id", &[master, transcript]);
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&digest[..16]);
-    out
+fn session_id(master: &[u8; 32], transcript: &[u8; 32]) -> [u8; 32] {
+    hash_parts("nocturne/session-id", &[master, transcript])
 }
 
 #[cfg(test)]

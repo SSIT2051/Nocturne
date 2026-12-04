@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 use crate::wal::{retry_loop, Wal};
 
 /// Run a relay that submits claims to `rpc`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     listen: SocketAddr,
     identity: Identity,
@@ -24,6 +25,8 @@ pub async fn run(
     rpc: String,
     require_voucher: bool,
     wal_dir: PathBuf,
+    upstream: Option<nocturne_tunnel::UpstreamConfig>,
+    validation_server: Option<String>,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     let wal = Arc::new(Wal::new(wal_dir)?);
@@ -55,9 +58,10 @@ pub async fn run(
     ));
     let replay = nocturne_tunnel::relay::shared_replay();
     let settlement_lock = Arc::new(tokio::sync::Mutex::new(()));
+    let submit_rpc = validation_server.unwrap_or_else(|| rpc.clone());
     tokio::spawn(retry_loop(
         wal.clone(),
-        rpc.clone(),
+        submit_rpc.clone(),
         settlement_lock.clone(),
         Duration::from_secs(15),
     ));
@@ -77,9 +81,11 @@ pub async fn run(
             replay: replay.clone(),
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            upstream,
         });
         let identity = identity.clone();
         let rpc = rpc.clone();
+        let submit_rpc = submit_rpc.clone();
         let nonce = nonce.clone();
         let settlement_lock = settlement_lock.clone();
         let wal = wal.clone();
@@ -112,16 +118,32 @@ pub async fn run(
                     if let Some(voucher) = settlement.voucher {
                         let channel = hex::encode(voucher.channel_id);
                         let amount = voucher.amount;
-                        if let Err(e) =
-                            settle(&rpc, &identity, &nonce, &settlement_lock, &wal, voucher).await
+                        if let Err(e) = settle(
+                            &rpc,
+                            &submit_rpc,
+                            &identity,
+                            &nonce,
+                            &settlement_lock,
+                            &wal,
+                            voucher,
+                        )
+                        .await
                         {
                             tracing::warn!(error = %e, "channel settlement failed");
                         } else {
                             tracing::info!(%channel, amount, "channel settled");
                         }
                     } else if let Some(receipt) = settlement.receipt {
-                        if let Err(e) =
-                            claim(&rpc, &identity, &nonce, &settlement_lock, &wal, receipt).await
+                        if let Err(e) = claim(
+                            &rpc,
+                            &submit_rpc,
+                            &identity,
+                            &nonce,
+                            &settlement_lock,
+                            &wal,
+                            receipt,
+                        )
+                        .await
                         {
                             tracing::warn!(error = %e, "claim submission failed");
                         }
@@ -166,6 +188,7 @@ async fn fee_for(rpc: &str) -> u64 {
 
 async fn claim(
     rpc: &str,
+    submit_rpc: &str,
     identity: &Identity,
     nonce: &AtomicU64,
     lock: &tokio::sync::Mutex<()>,
@@ -177,11 +200,12 @@ async fn claim(
     let fee = fee_for(rpc).await;
     let tx = Tx::new(current, fee, TxKind::ClaimRelay { receipt });
     let signed = SignedTx::sign(tx, identity);
-    submit_or_queue(wal, rpc, &signed).await
+    submit_or_queue(wal, submit_rpc, &signed).await
 }
 
 async fn settle(
     rpc: &str,
+    submit_rpc: &str,
     identity: &Identity,
     nonce: &AtomicU64,
     lock: &tokio::sync::Mutex<()>,
@@ -201,13 +225,13 @@ async fn settle(
         },
     );
     let signed = SignedTx::sign(tx, identity);
-    submit_or_queue(wal, rpc, &signed).await
+    submit_or_queue(wal, submit_rpc, &signed).await
 }
 
 /// Write before send; only remove the WAL entry after the node accepts it.
 async fn submit_or_queue(wal: &Wal, rpc: &str, signed: &SignedTx) -> Result<()> {
     let path = wal.enqueue(signed).await?;
-    match crate::validator::submit_remote_tx(rpc, signed).await {
+    match crate::validator::submit_gossip_tx(rpc, signed).await {
         Ok(_) => {
             wal.remove(&path).await?;
             Ok(())

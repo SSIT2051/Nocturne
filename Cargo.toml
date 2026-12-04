@@ -7,6 +7,7 @@ members = [
     "crates/nocturne-tun",
     "crates/nocturne-mobile",
     "crates/nocturne-chain",
+    "crates/nocturne-wal",
     "crates/nocturne-node",
     "crates/nocturne-wasm",
     "apps/desktop/src-tauri",
@@ -33,8 +34,8 @@ zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
 rand = "0.8"
 rand_core = "0.6"
-x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"

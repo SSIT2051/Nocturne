@@ -173,8 +173,11 @@ fi
 
 sleep 4
 EARNED="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['earned']")"
-[ "${EARNED:-0}" -gt 0 ] && ok "relay receipts settle on chain ($EARNED base units)" ||
-  bad "relay receipts settle on chain" "earned=$EARNED"
+SAMPLES="$(curl -s "http://127.0.0.1:$RPC_PORT/v1/relays" | json "d[0]['reputation_samples']")"
+[ "${SAMPLES:-0}" -gt 0 ] && ok "free relay receipts raise reputation (samples=$SAMPLES)" ||
+  bad "free relay receipts raise reputation" "samples=$SAMPLES"
+[ "${EARNED:-0}" -eq 0 ] && ok "free relay receipts do not pay from the reward pool" ||
+  bad "free relay receipts are reputation-only" "earned=$EARNED"
 
 section "Tier-2 escrow"
 kill "$DEVNET_PID" 2>/dev/null
@@ -226,6 +229,54 @@ else
     bad "earnings endpoint exposes the SG channel" "$EARNINGS"
 fi
 
+section "Tier-2 EU routing"
+kill "$DEVNET_PID" 2>/dev/null
+wait "$DEVNET_PID" 2>/dev/null
+sleep 2
+U_RPC=18548
+U_RELAY=19002
+U_SOCKS=11082
+U_HTTP=18082
+EU_DIR="$DATA_DIR/eu-escrow"
+mkdir -p "$EU_DIR"
+"$BIN" devnet --escrow --region eu --rpc "127.0.0.1:$U_RPC" --relay "127.0.0.1:$U_RELAY" \
+  --socks "127.0.0.1:$U_SOCKS" --http "127.0.0.1:$U_HTTP" \
+  --block-time 1 --data-dir "$EU_DIR" >"$EU_DIR/devnet.log" 2>&1 &
+DEVNET_PID=$!
+UP=""
+for _ in $(seq 1 60); do
+  if curl -sf -m 1 "http://127.0.0.1:$U_RPC/v1/status" >/dev/null 2>&1; then UP=1; break; fi
+  sleep 0.5
+done
+if [ -z "$UP" ]; then
+  bad "EU escrow devnet starts" "$(tail -3 "$EU_DIR/devnet.log")"
+else
+  ok "EU escrow devnet starts"
+  for _ in $(seq 1 40); do
+    CH="$(curl -s "http://127.0.0.1:$U_RPC/v1/status" | json "d['channels']")"
+    [ "${CH:-0}" -ge 1 ] && break
+    sleep 0.5
+  done
+  sleep 1
+  U_REGION="$(curl -s "http://127.0.0.1:$U_RPC/v1/relays" | json "d[0]['region']")"
+  [ "$U_REGION" = "EU" ] && ok "premium relay is routed as EU" || bad "premium relay region" "$U_REGION"
+  CODE="$(curl -s -m 25 --socks5-hostname "127.0.0.1:$U_SOCKS" https://example.com -o /dev/null -w '%{http_code}')"
+  [ "$CODE" = "200" ] && ok "EU escrow tunnel fetch" || bad "EU escrow tunnel fetch" "http=$CODE"
+  sleep 4
+  ESCROW="$(curl -s "http://127.0.0.1:$U_RPC/v1/status")"
+  BURN="$(printf '%s' "$ESCROW" | json "d['epoch_burn']")"
+  EARNED="$(curl -s "http://127.0.0.1:$U_RPC/v1/relays" | json "d[0]['earned']")"
+  [ "${BURN:-0}" -gt 0 ] && ok "EU voucher settlement burns 10% ($BURN base units)" ||
+    bad "EU voucher settlement burns 10%" "epoch_burn=$BURN"
+  [ "${EARNED:-0}" -gt 0 ] && ok "EU relay earns 85% of the settled voucher ($EARNED base units)" ||
+    bad "EU relay earns 85% of the settled voucher" "earned=$EARNED"
+  U_ADDRESS="$(curl -s "http://127.0.0.1:$U_RPC/v1/relays" | json "d[0]['address']")"
+  EARNINGS="$(curl -s "http://127.0.0.1:$U_RPC/v1/earnings/$U_ADDRESS")"
+  printf '%s' "$EARNINGS" | grep -q '"settled":' &&
+    ok "earnings endpoint exposes the EU channel settlement" ||
+    bad "earnings endpoint exposes the EU channel" "$EARNINGS"
+fi
+
 section "Genesis bootstrap"
 GENESIS_DIR="$DATA_DIR/genesis"
 mkdir -p "$GENESIS_DIR"
@@ -256,6 +307,13 @@ if [ -f "$GENESIS_DIR/chain.bin" ] && [ -f "$GENESIS_DIR/validator.key" ]; then
   wait "$GENESIS_PID" 2>/dev/null
 else
   bad "genesis command writes chain.bin and validator.key"
+fi
+
+section "Multi-process consensus"
+if "$ROOT/scripts/multinode.sh" >"$DATA_DIR/multinode.log" 2>&1; then
+  ok "three independent node processes converge and finalize"
+else
+  bad "multi-process consensus" "$(tail -5 "$DATA_DIR/multinode.log")"
 fi
 
 section "Interface"

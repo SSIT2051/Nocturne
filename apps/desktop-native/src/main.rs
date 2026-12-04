@@ -107,6 +107,7 @@ impl App {
         self.engine.start_hosting(
             self.profile.phrase.clone(),
             self.profile.display_name.clone(),
+            self.profile.node_url.clone(),
             self.profile.relay_port,
             self.profile.price_per_mb,
         );

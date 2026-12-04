@@ -149,6 +149,8 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         rpc_url.clone(),
         opts.escrow,
         opts.data_dir.join("relay-wal"),
+        None,
+        None,
     ));
     tokio::spawn(socks_node::run_with_http(
         opts.socks,

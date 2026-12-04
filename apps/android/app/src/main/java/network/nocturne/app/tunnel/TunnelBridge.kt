@@ -32,6 +32,8 @@ object TunnelBridge {
     external fun nativeRelayStart(
         phrase: String,
         account: String,
+        nodeUrl: String,
+        walDir: String,
         port: Int,
         pricePerMb: Int,
     ): String?

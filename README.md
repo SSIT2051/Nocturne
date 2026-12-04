@@ -132,7 +132,8 @@ nocturne socks \
    connection and refuses private, loopback and link-local destinations.
 4. On teardown the relay signs the byte counters, the client countersigns, and
    both sides hold the same receipt.
-5. Tier 1: the relay claims the receipt and is paid from the reward pool.
+5. Tier 1: the relay claims the receipt. A free claim raises the relay's
+   reputation and is not paid from the reward pool.
    Tier 2: the client signs cumulative vouchers against an escrow channel and
    the relay settles them on chain (85% relay, 10% burned, 5% pool).
 
@@ -156,7 +157,7 @@ repository contains no sale mechanism.
 | Validator stake | 10,000 NOCT |
 | Claim / settlement cap | 1,000 NOCT per relay per epoch |
 | Tier-2 split | 85% relay, 10% burned, 5% reward pool |
-| Unbonding | 100 blocks |
+| Unbonding | 100 blocks for stake; 14 epochs for a registered relay |
 | Base fee | burned; rises when the last block is >50% full |
 | Priority fee | paid to the block proposer |
 
@@ -221,10 +222,12 @@ docs/                protocol, threat model, tokenomics, upgrade spec
 ## Development
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 155 tests
+cargo test --workspace --exclude nocturne-desktop   # 167 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
+./scripts/multinode.sh                    # three independent nodes converge
+NOCTURNE_SKIP_BUILD=1 ./scripts/desktop-smoke.sh   # Tauri under Xvfb
 
 cd web && npm install && npm run build    # static export in web/out
 
@@ -299,8 +302,9 @@ Relays advertise `global`, `SG` or `EU` (the devnet and wallet accept
 only open a channel to a relay advertising that region. Validators submit
 `RecordProbe` transactions; a provisional probe can be challenged for 20
 blocks, a false reporter is slashed, and a relay above the 250 ms latency
-threshold earns no epoch emission. Claims and settlements are written to a
-durable WAL before submission and retried after an RPC outage.
+threshold earns no epoch emission. Relay claims, relay settlements and hosted
+desktop/mobile claims are written to a durable WAL before submission and
+retried after a crash or an RPC outage.
 
 ## Boosting and the market
 
@@ -324,29 +328,61 @@ auth, `GET /v1/auth/challenge` plus `POST /v1/auth/verify` lets a client prove
 key ownership with a signature; the resulting token is read-only because the
 node never holds the signing key.
 
+## Two-proxy and validation topology
+
+A relay can forward every session through a second relay:
+
+```bash
+nocturne relay --listen 127.0.0.1:9000 --key <seed> --rpc http://127.0.0.1:8545 \
+  --upstream 127.0.0.1:9001 \
+  --upstream-identity <exit ed25519 hex> --upstream-static <exit x25519 hex>
+```
+
+A stateless validation server can sit between relays and the node:
+
+```bash
+nocturne validate --listen 127.0.0.1:8600 --rpc http://127.0.0.1:8545
+nocturne relay ... --validation-server http://127.0.0.1:8600
+```
+
+`validate` checks transaction and voucher signatures, then forwards accepted
+transactions to the node's self-authenticating gossip route. It holds no keys
+and no chain state, and it works when the node requires an RPC bearer token.
+
 ## Status
 
-Prototype. Specifically:
+The code paths in this repository are production-hardened, but mainnet is still
+gated by an independent audit. Specifically:
 
-- No external security audit of the protocol, the handshake or the ledger.
-- The chain is single-process consensus with an in-memory mempool; there is no
-  peer-to-peer gossip layer yet, so a public network would need one.
-
+- No independent external security audit of the protocol, handshake, ledger or
+  voucher scheme yet. `docs/audit-report.md` is a reproducible self-review and
+  `docs/external-audit.md` is the audit scope; neither substitutes for a
+  third-party engagement.
+- `cargo audit` reports no vulnerabilities. Four transitive crates are
+  unmaintained and one desktop-only advisory is unreachable; these are recorded
+  in `docs/audit-report.md`.
+- Block, vote and transaction gossip run over the `--peer` RPC links. Three
+  independent node processes, each with its own chain file, converge and
+  finalize in `scripts/multinode.sh` (also run by `verify.sh`). Peer health uses
+  exponential backoff and latency tracking. A public network still needs
+  operator onboarding and peer discovery.
+- Relay claims, settlements and hosted desktop/mobile claims use the shared
+  `nocturne-wal` durable queue.
 - The relay registry trusts the endpoint a relay advertises.
 - The browser extension needs the local daemon; it does not tunnel on its own.
-
 - `apps/desktop-native` is the shipping desktop client on Linux, macOS and
   Windows: one Rust binary per platform (winit + glow + egui), no webview, the
   tunnel in-process. CI tests it, builds it on all three systems and launches
   it under Xvfb on Linux. `apps/android` is the native phone client and
-  `apps/desktop` is the Tauri shell that still packages the web export.
-  See `docs/platforms.md`.
-
+  `apps/desktop` is the Tauri shell that still packages the web export. CI
+  builds the AppImage, smoke-tests it headless and builds the native APK with
+  both ABIs. See `docs/platforms.md`.
 - On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
   nothing leaves the device unsealed. Apps fall back to TCP.
 
-The next milestones are gossip and sync between nodes, a light client for
-mobile, and an audit of the handshake and receipt logic.
+The next milestones are public validator onboarding, an Android emulator smoke
+test, a light client for mobile and an external audit of the handshake, receipt
+and voucher logic.
 
 ## License
 
