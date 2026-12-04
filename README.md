@@ -358,9 +358,10 @@ The code paths in this repository are production-hardened, but mainnet is still
 gated by an independent audit. Specifically:
 
 - No independent external security audit of the protocol, handshake, ledger or
-  voucher scheme yet. `docs/audit-report.md` is a reproducible self-review and
-  `docs/external-audit.md` is the audit scope; neither substitutes for a
-  third-party engagement.
+  voucher scheme yet. `docs/audit-report.md` is a reproducible self-review,
+  `docs/external-audit.md` is the audit scope and
+  [`docs/audit-handoff.md`](docs/audit-handoff.md) is the engagement-ready
+  handoff; none of them substitutes for a third-party engagement.
 - `cargo audit` reports no vulnerabilities. Four transitive crates are
   unmaintained and one desktop-only advisory is unreachable; these are recorded
   in `docs/audit-report.md`.
