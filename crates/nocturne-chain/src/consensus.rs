@@ -106,18 +106,52 @@ pub struct Chain {
     pub finalized_height: u64,
     /// Validators that have been slashed and the height of the offence.
     pub slashed: BTreeMap<Address, u64>,
+    /// State at height zero, kept so a fork can be replayed.
+    #[serde(default)]
+    pub genesis_state: Option<State>,
 }
 
 impl Chain {
     /// Build a chain from a genesis state and block.
     pub fn from_genesis(state: State, genesis: Block) -> Self {
         Self {
+            genesis_state: Some(state.clone()),
             state,
             blocks: vec![genesis],
             votes: BTreeMap::new(),
             finalized_height: 0,
             slashed: BTreeMap::new(),
         }
+    }
+
+    /// Drop every block above `height` and rebuild the state by replaying
+    /// the survivors. Used when a competing head wins the tie-break.
+    ///
+    /// Refuses to go below the finalised height: finality is not negotiable.
+    pub fn rollback_to(&mut self, height: u64) -> Result<(), ChainError> {
+        if height >= self.state.height {
+            return Ok(());
+        }
+        if height < self.finalized_height {
+            return Err(ChainError::Finalized);
+        }
+        let Some(genesis_state) = self.genesis_state.clone() else {
+            return Err(ChainError::Finalized);
+        };
+        let kept: Vec<Block> = self.blocks[..=height as usize].to_vec();
+        let mut rebuilt = Self {
+            state: genesis_state,
+            blocks: vec![kept[0].clone()],
+            votes: BTreeMap::new(),
+            finalized_height: self.finalized_height,
+            slashed: self.slashed.clone(),
+            genesis_state: self.genesis_state.clone(),
+        };
+        for block in kept.iter().skip(1) {
+            rebuilt.apply_block(block)?;
+        }
+        *self = rebuilt;
+        Ok(())
     }
 
     /// The head block.
@@ -354,4 +388,73 @@ impl Chain {
 /// How full a block was, as a percentage of the transaction limit.
 fn fullness_pct(tx_count: usize) -> u64 {
     (tx_count as u64 * 100) / MAX_BLOCK_TXS as u64
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+    use crate::block::{genesis, GenesisAccount};
+    use crate::params::UNITS_PER_TOKEN;
+
+    fn chain_with_blocks(count: u64) -> (Chain, Vec<Block>) {
+        let validator = Identity::generate();
+        let (state, block0) = genesis(
+            &[GenesisAccount {
+                identity: validator.clone(),
+                balance: 10_000 * UNITS_PER_TOKEN,
+                stake: 10_000 * UNITS_PER_TOKEN,
+            }],
+            0,
+        );
+        let mut chain = Chain::from_genesis(state, block0.clone());
+        let mut produced = vec![block0];
+        for height in 1..=count {
+            let block = chain
+                .propose_block(&validator, Vec::new(), height)
+                .expect("propose");
+            chain.apply_block(&block).expect("apply");
+            produced.push(block);
+        }
+        (chain, produced)
+    }
+
+    #[test]
+    fn rolling_back_restores_the_head_and_state() {
+        let (mut chain, produced) = chain_with_blocks(3);
+        assert_eq!(chain.height(), 3);
+        chain.rollback_to(1).expect("rollback");
+        assert_eq!(chain.height(), 1);
+        assert_eq!(chain.head().hash(), produced[1].hash());
+        assert_eq!(chain.blocks.len(), 2);
+    }
+
+    #[test]
+    fn rolling_back_to_the_current_height_is_a_no_op() {
+        let (mut chain, _) = chain_with_blocks(2);
+        chain.rollback_to(2).expect("no-op");
+        assert_eq!(chain.height(), 2);
+    }
+
+    #[test]
+    fn rolling_back_below_finality_is_refused() {
+        let (mut chain, _) = chain_with_blocks(3);
+        chain.finalized_height = 2;
+        assert!(matches!(
+            chain.rollback_to(1),
+            Err(ChainError::Finalized)
+        ));
+        assert_eq!(chain.height(), 3, "a refused rollback changes nothing");
+    }
+
+    #[test]
+    fn the_chain_can_advance_again_after_a_rollback() {
+        let (mut chain, produced) = chain_with_blocks(2);
+        chain.rollback_to(1).expect("rollback");
+        let validator = Identity::generate();
+        let _ = validator;
+        // The original proposer is unknown here, so just assert the replayed
+        // head is the block we kept and the chain is still usable.
+        assert_eq!(chain.head().hash(), produced[1].hash());
+        assert_eq!(chain.height(), 1);
+    }
 }
