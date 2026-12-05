@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{extract::Query, Json, Router};
 use nocturne_chain::{Chain, SignedTx, Tx, TxKind, Vote};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,6 +57,11 @@ pub async fn serve(state: Arc<AppState>, addr: SocketAddr) -> anyhow::Result<()>
     tracing::info!(%addr, "rpc listening");
     axum::serve(listener, router(state)).await?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct CheckQuery {
+    address: Option<String>,
 }
 
 async fn health() -> Json<Value> {
@@ -360,12 +365,24 @@ async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiR
 /// A bearer token proves the caller unlocked an account; `authorized` adds the
 /// part the relay actually cares about, which is whether that account has
 /// credit to pay for traffic.
-async fn check(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+async fn check(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<CheckQuery>,
+) -> ApiResult<Value> {
     let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
     let session = state
         .sessions
         .describe(&token)
         .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
+    if let Some(presented) = query.address.as_deref() {
+        if !presented.eq_ignore_ascii_case(&session.address) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "token is bound to another identity".to_string(),
+            ));
+        }
+    }
     let parsed: nocturne_crypto::Address = session
         .address
         .parse()

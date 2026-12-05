@@ -116,9 +116,27 @@ struct RpcVerifier {
 
 impl nocturne_tunnel::relay::TokenVerifier for RpcVerifier {
     fn verify(&self, token: &str) -> bool {
+        self.check(token, None)
+    }
+
+    fn verify_for(&self, token: &str, peer: [u8; 32]) -> bool {
+        self.check(token, Some(peer))
+    }
+}
+
+impl RpcVerifier {
+    fn check(&self, token: &str, peer: Option<[u8; 32]>) -> bool {
         use std::io::{Read, Write};
 
-        let url = format!("{}/v1/auth/check", self.rpc.trim_end_matches('/'));
+        let query = peer
+            .map(|peer| {
+                format!(
+                    "?address={}",
+                    nocturne_crypto::Address::from_public_key(&peer)
+                )
+            })
+            .unwrap_or_default();
+        let url = format!("{}/v1/auth/check{query}", self.rpc.trim_end_matches('/'));
         let Some(rest) = url.strip_prefix("http://") else {
             return false;
         };

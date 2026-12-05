@@ -106,6 +106,19 @@ impl Sessions {
         inner.get(token).map(|entry| entry.identity.clone())
     }
 
+    /// Whether `token` may be presented by the peer whose static key is `peer`.
+    ///
+    /// A token is minted for the identity that unlocked it, so the address
+    /// derived from the peer's key must match the session's.
+    pub fn verify_for(&self, token: &str, peer: [u8; 32]) -> bool {
+        let mut inner = self.inner.lock().expect("session lock");
+        inner.retain(|_, entry| entry.expires_at > now());
+        let expected = nocturne_crypto::Address::from_public_key(&peer);
+        inner
+            .get(token)
+            .is_some_and(|entry| entry.identity.address() == expected)
+    }
+
     /// The session description behind `token`.
     pub fn describe(&self, token: &str) -> Option<Session> {
         let inner = self.inner.lock().expect("session lock");
@@ -146,6 +159,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bound_token_is_refused_for_another_identity() {
+        let sessions = Sessions::default();
+        let (token, _) = sessions.unlock("phrase one two three", "client").expect("unlock");
+        let other = nocturne_crypto::Identity::generate();
+        assert!(!sessions.verify_for(&token, other.public_key()));
+    }
+
+    #[test]
+    fn bound_token_is_accepted_for_its_owner() {
+        let sessions = Sessions::default();
+        let (token, session) = sessions.unlock("phrase one two three", "client").expect("unlock");
+        let identity = nocturne_crypto::identity_from_phrase("phrase one two three", "client").unwrap();
+        assert_eq!(identity.address().to_string(), session.address);
+        assert!(sessions.verify_for(&token, identity.public_key()));
+    }
+
     #[test]
     fn unlock_is_rate_limited() {
         let sessions = Sessions::default();
