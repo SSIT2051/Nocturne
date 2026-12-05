@@ -21,6 +21,7 @@ pub mod reliability;
 pub mod relay;
 pub mod session;
 pub mod stream;
+pub mod tun;
 pub mod tls;
 
 /// The opcodes OpenVPN defines. Values are the spec's, not ours.

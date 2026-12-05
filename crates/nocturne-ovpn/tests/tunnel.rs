@@ -1,0 +1,94 @@
+//! The device side: packets from the host stack reach the tunnel.
+
+use std::time::Duration;
+
+use nocturne_ovpn::data::DataChannel;
+use nocturne_ovpn::link::UdpLink;
+use nocturne_ovpn::session::{client_endpoint, Endpoint, Session};
+use nocturne_ovpn::tun::{parse_pushed, pump_tunnel, SimulatedTun, TunDevice};
+use std::sync::Arc;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+
+fn configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert = CertificateDer::from(generated.cert.der().to_vec());
+    let key = PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der());
+    let server = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key.into())
+        .unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).unwrap();
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (Arc::new(client), Arc::new(server))
+}
+
+#[test]
+fn a_host_packet_crosses_the_tunnel_and_a_reply_comes_back() {
+    let (client_config, server_config) = configs();
+    let timeout = Duration::from_millis(100);
+    let client_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let server_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let client_addr = client_link.local_addr().unwrap();
+    let server_addr = server_link.local_addr().unwrap();
+
+    let mut client = Session::new(
+        client_link,
+        server_addr,
+        Endpoint::Client(client_endpoint(client_config, "localhost").unwrap()),
+        [1u8; 8],
+    );
+    let mut server = Session::new(
+        server_link,
+        client_addr,
+        Endpoint::Server(rustls::ServerConnection::new(server_config).unwrap()),
+        [2u8; 8],
+    );
+    client.open().unwrap();
+    client.drive(&mut server, 64).unwrap();
+
+    let key = [0x5eu8; 32];
+    let mut client_channel = DataChannel::new(&key);
+    let mut server_channel = DataChannel::new(&key);
+    let mut tun = SimulatedTun::new("tun0");
+
+    tun.push(b"ip packet from the host");
+    pump_tunnel(&mut client, &mut client_channel, &mut tun).unwrap();
+
+    let arrived = server.recv_data(&mut server_channel).unwrap();
+    assert_eq!(arrived.as_deref(), Some(&b"ip packet from the host"[..]));
+
+    server.send_data(&mut server_channel, b"ip reply").unwrap();
+    let mut moved = 0;
+    for _ in 0..4 {
+        moved += pump_tunnel(&mut client, &mut client_channel, &mut tun).unwrap();
+        if !tun.written.is_empty() {
+            break;
+        }
+    }
+    assert!(moved > 0);
+    assert_eq!(tun.written.last().map(Vec::as_slice), Some(&b"ip reply"[..]));
+    assert_eq!(tun.name(), "tun0");
+}
+
+#[test]
+fn pushed_options_become_a_configuration() {
+    let pushed = parse_pushed(
+        "ifconfig 10.8.0.2 255.255.255.0,route 10.8.0.0 255.255.255.0,route 192.168.1.0 255.255.255.0 10.8.0.1,dhcp-option DNS 10.8.0.1,dhcp-option DNS 1.1.1.1",
+    );
+    assert_eq!(pushed.address, Some("10.8.0.2".parse().unwrap()));
+    assert_eq!(pushed.netmask, Some("255.255.255.0".parse().unwrap()));
+    assert_eq!(pushed.routes.len(), 2);
+    assert_eq!(pushed.dns.len(), 2);
+    assert_eq!(pushed.dns[1], "1.1.1.1".parse::<std::net::Ipv4Addr>().unwrap());
+}
+
+#[test]
+fn an_empty_device_is_not_an_error() {
+    let mut tun = SimulatedTun::new("tun0");
+    let mut buf = [0u8; 64];
+    let err = tun.read_packet(&mut buf).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+}
