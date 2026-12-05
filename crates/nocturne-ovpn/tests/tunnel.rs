@@ -117,3 +117,31 @@ fn the_real_device_reports_a_usable_error_when_it_cannot_open() {
         }
     }
 }
+
+#[test]
+fn a_pushed_config_is_applied_in_order() {
+    use nocturne_ovpn::tun::{apply_config, RecordingApplier};
+
+    let pushed = parse_pushed(
+        "ifconfig 10.8.0.2 255.255.255.0,route 10.8.0.0 255.255.255.0 10.8.0.1,dhcp-option DNS 10.8.0.1",
+    );
+    let mut applier = RecordingApplier::default();
+    apply_config(&mut applier, &pushed).unwrap();
+
+    assert_eq!(applier.address, Some(("10.8.0.2".parse().unwrap(), "255.255.255.0".parse().unwrap())));
+    assert_eq!(applier.routes.len(), 1);
+    assert_eq!(applier.routes[0].2, "10.8.0.1".parse::<std::net::Ipv4Addr>().unwrap());
+    assert_eq!(applier.dns, vec!["10.8.0.1".parse::<std::net::Ipv4Addr>().unwrap()]);
+}
+
+#[test]
+fn a_config_with_nothing_in_it_changes_nothing() {
+    use nocturne_ovpn::tun::{apply_config, PushedConfig, RecordingApplier};
+
+    let mut applier = RecordingApplier::default();
+    apply_config(&mut applier, &PushedConfig::default()).unwrap();
+
+    assert_eq!(applier.address, None);
+    assert!(applier.routes.is_empty());
+    assert!(applier.dns.is_empty());
+}

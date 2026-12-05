@@ -211,3 +211,51 @@ impl TunDevice for LinuxTun {
         self.file.write(packet)
     }
 }
+
+/// Applying a pushed configuration to the operating system. A real
+/// implementation runs `ip addr`, `ip route` and rewrites the resolver; it
+/// needs root, so tests use [`RecordingApplier`].
+pub trait ConfigApplier {
+    fn set_address(&mut self, address: Ipv4Addr, netmask: Ipv4Addr) -> io::Result<()>;
+    fn add_route(&mut self, network: Ipv4Addr, netmask: Ipv4Addr, gateway: Ipv4Addr) -> io::Result<()>;
+    fn set_dns(&mut self, servers: &[Ipv4Addr]) -> io::Result<()>;
+}
+
+/// Records what would have been applied.
+#[derive(Debug, Default)]
+pub struct RecordingApplier {
+    pub address: Option<(Ipv4Addr, Ipv4Addr)>,
+    pub routes: Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)>,
+    pub dns: Vec<Ipv4Addr>,
+}
+
+impl ConfigApplier for RecordingApplier {
+    fn set_address(&mut self, address: Ipv4Addr, netmask: Ipv4Addr) -> io::Result<()> {
+        self.address = Some((address, netmask));
+        Ok(())
+    }
+
+    fn add_route(&mut self, network: Ipv4Addr, netmask: Ipv4Addr, gateway: Ipv4Addr) -> io::Result<()> {
+        self.routes.push((network, netmask, gateway));
+        Ok(())
+    }
+
+    fn set_dns(&mut self, servers: &[Ipv4Addr]) -> io::Result<()> {
+        self.dns = servers.to_vec();
+        Ok(())
+    }
+}
+
+/// Apply a pushed configuration, skipping what the server did not send.
+pub fn apply_config(applier: &mut dyn ConfigApplier, config: &PushedConfig) -> io::Result<()> {
+    if let (Some(address), Some(netmask)) = (config.address, config.netmask) {
+        applier.set_address(address, netmask)?;
+    }
+    for (network, netmask, gateway) in &config.routes {
+        applier.add_route(*network, *netmask, *gateway)?;
+    }
+    if !config.dns.is_empty() {
+        applier.set_dns(&config.dns)?;
+    }
+    Ok(())
+}
