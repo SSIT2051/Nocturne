@@ -16,9 +16,12 @@ it is written down because the gap is real, not because it is finished.
 
 ## What is missing
 
-1. A way for the relay to ask the node "is this token valid, and does this
-   account have credit?" — one RPC call, `GET /v1/auth/check` with the bearer
-   token, returning `{account, balance, expires_at}`.
+1. ~~A way for the relay to ask the node "is this token valid, and does this
+   account have credit?"~~ — **done**: `GET /v1/auth/check` with the bearer
+   token returns `{address, balance, expires_at, authorized}`, where
+   `authorized` is `balance > 0`. Verified against a running devnet: no token
+   is 401, an unfunded phrase is `authorized: false`, the funded devnet client
+   is `authorized: true` with a balance.
 2. A credential in the relay handshake. The sealed handshake already proves
    possession of the client identity, so the cheapest correct design is to
    have the client include its bearer token inside the first sealed frame and
@@ -45,4 +48,7 @@ long-lived sessions, keeps the data path free of policy.
 
 ## Status
 
-Not implemented. The relay accepts any client that completes the handshake.
+Half implemented. The node can now answer the question a relay needs to ask
+(`/v1/auth/check`), with the three cases verified live. The relay still does
+not ask it: the credential is not yet carried in the handshake, so the relay
+continues to forward any client that completes it.

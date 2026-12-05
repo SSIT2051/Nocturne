@@ -40,6 +40,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/auth/unlock", post(unlock))
         .route("/v1/auth/session", get(session))
         .route("/v1/auth/lock", post(lock))
+        .route("/v1/auth/check", get(check))
         .route("/v1/tx/boost", post(boost_tx))
         .route("/v1/tx/bid", post(bid_tx))
         .route("/v1/mempool", get(mempool))
@@ -346,6 +347,37 @@ async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiR
         .describe(&token)
         .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
     Ok(Json(json!(session)))
+}
+
+/// What a relay needs to decide whether to carry this client's bytes.
+///
+/// A bearer token proves the caller unlocked an account; `authorized` adds the
+/// part the relay actually cares about, which is whether that account has
+/// credit to pay for traffic.
+async fn check(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+    let token = bearer(&headers).ok_or((StatusCode::UNAUTHORIZED, "no session".into()))?;
+    let session = state
+        .sessions
+        .describe(&token)
+        .ok_or((StatusCode::UNAUTHORIZED, "session expired".into()))?;
+    let parsed: nocturne_crypto::Address = session
+        .address
+        .parse()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "bad session address".to_string()))?;
+    let balance = {
+        let chain = state.chain.read().await;
+        chain
+            .state
+            .account(&parsed)
+            .map(|account| account.balance)
+            .unwrap_or(0)
+    };
+    Ok(Json(json!({
+        "address": session.address,
+        "expires_at": session.expires_at,
+        "balance": balance,
+        "authorized": balance > 0,
+    })))
 }
 
 async fn lock(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
