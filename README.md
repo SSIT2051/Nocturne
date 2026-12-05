@@ -53,7 +53,8 @@ incentive for exits. Nocturne tries a third position:
 | Node: HTTP RPC, proposer and voter loops, devnet orchestrator | Working |
 | Wallet CLI: balance, transfer, stake, register relay, claim | Working |
 | Web interface (Next.js, live RPC, real earnings view) | Working |
-| Public testnet (3 validators, signed peer discovery, finality) | Working, see `docs/testnet-proof.md` |
+| Public testnet (3 validators, signed peer discovery, finality) | Working; 30-minute soak, 120/120 samples, see `docs/testnet-proof.md` |
+| Production-candidate deployment (`/v1/metrics`, soak harness) | Working, see `docs/production-deployment.md` |
 | Browser extension (MV3, SOCKS5 switch) | Working, needs a local node |
 | Desktop shell (Tauri 2) | Code complete, needs Tauri system deps |
 | WASM crypto core | Builds for `wasm32-unknown-unknown` |
@@ -223,7 +224,7 @@ docs/                protocol, threat model, tokenomics, upgrade spec
 ## Development
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 175 tests
+cargo test --workspace --exclude nocturne-desktop   # 178 tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
@@ -277,10 +278,12 @@ cd apps/android && gradle assembleDebug
 ```
 
 Tag releases publish `SHA256SUMS`, GitHub build-provenance attestations and
-keyless Sigstore bundles for every artifact. Platform-native signing
-(Authenticode, Apple notarization and an Android release key) still needs the
-owner's certificates, so SmartScreen and Android may warn until those are
-configured.
+keyless Sigstore bundles for every artifact. `scripts/sign-platform-artifacts.sh`
+runs the native Android, Windows and macOS signing tools; a full run with test
+identities is recorded in `docs/platform-signing-proof.md`. Trusted
+distribution still needs the owner's Authenticode, Apple Developer ID and
+Android release certificates, so SmartScreen and Android may warn until those
+are configured.
 
 The AppImage bundles the interface, the Rust shell, WebKit and GTK inside one
 squashfs image, so it does not depend on a particular distribution's layout. It
@@ -360,9 +363,21 @@ gated by an independent audit. Specifically:
 
 - No independent external security audit of the protocol, handshake, ledger or
   voucher scheme yet. `docs/audit-report.md` is a reproducible self-review,
-  `docs/external-audit.md` is the audit scope and
+  `docs/external-audit.md` is the audit scope,
   [`docs/audit-handoff.md`](docs/audit-handoff.md) is the engagement-ready
-  handoff; none of them substitutes for a third-party engagement.
+  handoff and [`docs/audit-rfp.md`](docs/audit-rfp.md) is the request for
+  proposal; none of them substitutes for a third-party engagement.
+- A public three-validator deployment is live with signed peer discovery,
+  finality, Prometheus metrics and a sustained soak harness. It is a
+  production candidate, not mainnet: `docs/production-deployment.md` and
+  [`docs/mainnet-readiness.md`](docs/mainnet-readiness.md).
+- `scripts/security-scan.sh` runs `cargo audit` and `cargo deny` on every pull
+  request. This is independent tooling, not an audit.
+- Platform-native signing is implemented and proven with test identities.
+  Trusted Windows, macOS and Android signatures still need owner certificates.
+- Physical Android-device testing is blocked: no device is attached to the
+  maintainer environment. `.github/workflows/physical-android.yml` runs the
+  smoke test on a self-hosted device runner.
 - `cargo audit` reports no vulnerabilities. Four transitive crates are
   unmaintained and one desktop-only advisory is unreachable; these are recorded
   in `docs/audit-report.md`.
@@ -389,8 +404,9 @@ gated by an independent audit. Specifically:
 - On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
   nothing leaves the device unsealed. Apps fall back to TCP.
 
-The next milestones are a light client for mobile, platform-native release
-signing and an external audit of the handshake, receipt and voucher logic.
+The next milestones are a light client for mobile, owner-supplied platform
+certificates, a physical Android-device run and an external audit of the
+handshake, receipt and voucher logic.
 
 ## License
 

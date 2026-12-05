@@ -218,7 +218,11 @@ impl Chain {
 
     /// Validate and apply a block.
     pub fn apply_block(&mut self, block: &Block) -> Result<(), ChainError> {
-        if block.header.height <= self.finalized_height {
+        // A node can know that a height is final before it has the block (votes
+        // gossip independently). Reject only blocks at or below the local head;
+        // blocks between the head and the finalized height must still apply so
+        // the node can catch up.
+        if block.header.height <= self.state.height {
             return Err(ChainError::Finalized);
         }
         if block.header.chain_id != self.state.chain_id {
@@ -286,6 +290,7 @@ impl Chain {
 
         self.state = next;
         self.blocks.push(block.clone());
+        self.try_finalize(block.header.height);
         Ok(())
     }
 
@@ -312,11 +317,16 @@ impl Chain {
             return Ok(());
         }
         self.votes.insert(key, vote.clone());
-        self.try_finalize(vote.height);
+        if vote.height <= self.state.height {
+            self.try_finalize(vote.height);
+        }
         Ok(())
     }
 
     fn try_finalize(&mut self, height: u64) {
+        if height > self.state.height {
+            return;
+        }
         let total = self.state.total_validator_stake();
         if total == 0 {
             return;
@@ -334,7 +344,15 @@ impl Chain {
             let entry = tally.entry(vote.block_hash).or_insert(0);
             *entry = entry.saturating_add(stake as u128);
         }
-        if let Some((_, stake)) = tally.iter().max_by_key(|(_, stake)| **stake) {
+        if let Some((hash, stake)) = tally.iter().max_by_key(|(_, stake)| **stake) {
+            let local_hash = self
+                .blocks
+                .iter()
+                .find(|block| block.header.height == height)
+                .map(Block::hash);
+            if local_hash.as_ref() != Some(hash) {
+                return;
+            }
             if stake.saturating_mul(3) >= total.saturating_mul(2) && height > self.finalized_height
             {
                 self.finalized_height = height;

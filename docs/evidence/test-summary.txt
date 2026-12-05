@@ -1,0 +1,10 @@
+# Verification summary, 2026-12-05
+
+cargo test --workspace --exclude nocturne-desktop  178 passed, 0 failed
+cargo clippy --workspace --all-targets -- -D warnings  clean
+cargo fmt --all -- --check  clean
+cargo audit  no vulnerabilities (4 allowed unmaintained warnings)
+cargo deny check  advisories ok, bans ok, licenses ok, sources ok
+./scripts/verify.sh  35 passed, 0 failed, 0 skipped
+./scripts/multinode.sh  three processes converged and finalized
+./scripts/soak-testnet.py --minutes 30  120/120 samples per seed, ok=true

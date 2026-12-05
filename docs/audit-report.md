@@ -29,7 +29,7 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 12 | Medium | Mutating RPC routes had no authentication when the node was exposed beyond loopback. | Optional `--rpc-token` / `NOCTURNE_RPC_TOKEN` bearer token on every mutating route; a token is generated if the RPC binds non-loopback without one. | `rpc.rs`, `main.rs`, web `rpc.ts` |
 | 13 | Medium | `/v1/status` recomputed the full state root on every call. | Cached root refreshed on persist. | `AppState::state_root` |
 | 14 | Medium | Relay claim nonce used `load` then `fetch_add` from concurrent session tasks, so two settlements could sign the same nonce. | Claims and settlements serialize through a mutex and load/increment inside it. | `relay_node.rs` review |
-| 15 | Medium | The Tauri desktop app and the CLI both produced `target/debug/nocturne`; `cargo test --workspace` left the GUI binary at the CLI path, so `verify.sh` launched a windowless GUI. | Tauri binary is `nocturne-desktop` (`[[bin]]` + `mainBinaryName`); verify removes and rebuilds the CLI before starting the devnet. | `verify.sh` 36/36 |
+| 15 | Medium | The Tauri desktop app and the CLI both produced `target/debug/nocturne`; `cargo test --workspace` left the GUI binary at the CLI path, so `verify.sh` launched a windowless GUI. | Tauri binary is `nocturne-desktop` (`[[bin]]` + `mainBinaryName`); verify removes and rebuilds the CLI before starting the devnet. | `verify.sh` 35/35 |
 | 16 | Medium | The docs described a 21M fixed-halving token; the code had a demand-scaled per-block reward, and the two disagreed on supply, epoch length, relay stake and fees. | Docs now describe the implemented BME model, regions, escrow and slashing; `docs/depin-upgrade.md` is the normative spec. | `docs/tokenomics.md`, `docs/protocol.md`, `README.md` |
 | 17 | Low | A relay could advertise a price and then claim a receipt for a different price. | `ClaimRelay` compares `receipt.price_per_mb` with the registered price (`ReceiptPriceMismatch`). | `a_relay_cannot_claim_a_different_price` |
 | 18 | Low | The client accepted a receipt without checking the amount against the bytes it saw. | `Session::check_receipt` checks the price and tolerates only a 1 MiB rounding window. | `nocturne-tunnel` receipt tests |
@@ -40,7 +40,7 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 23 | High | A registered relay could unbond after the generic 100-block period and escape the receipt/channel challenge window. | `RELAY_UNBONDING_BLOCKS = 14 * EPOCH_BLOCKS`; registered relays use it on `Unstake`. | `relay_unbonding_takes_fourteen_epochs` |
 | 24 | Medium | `PaymentVoucher` used an ad-hoc domain and a 16-byte session id. | Signing domain is exactly `NOCT_VOUCHER_V1`; `session_id` is 32 bytes end to end. | `voucher_uses_the_exact_domain_and_32_byte_session_id` |
 | 25 | Medium | The client had no explicit inflated-voucher rejection test. | Added `client_rejects_inflated_voucher`, exercising `check_against` before countersigning. | `nocturne-crypto` tests |
-| 26 | Medium | The live checks covered SG escrow but not EU routing. | `verify.sh` runs a second escrow devnet with `--region eu` and checks region, tunnel, burn, relay share and earnings. | `verify.sh` 36 checks |
+| 26 | Medium | The live checks covered SG escrow but not EU routing. | `verify.sh` runs a second escrow devnet with `--region eu` and checks region, tunnel, burn, relay share and earnings. | `verify.sh` 35 checks |
 | 27 | Medium | Hosted desktop and mobile relays drained settlements without submitting claims. | Both now fetch the nonce and fee, sign `ClaimRelay`/`SettleChannel`, and POST to the node. | `cargo check -p nocturne-native`, `cargo check -p nocturne-mobile` |
 | 28 | Medium | Transactions submitted to one node did not reach peers. | `/v1/gossip/tx` validates, deduplicates and rebroadcasts; `submit_tx` also broadcasts. | `nocturne-node` tests |
 | 29 | Medium | The design had no two-proxy or validation-server topology. | `RelayConfig::upstream` forwards frames through a second relay; `nocturne validate` is a stateless validation server. | `two_relay_chain_carries_traffic`, validation tests |
@@ -56,6 +56,10 @@ engine, the Android app, `scripts/verify.sh`, and the docs.
 | 39 | High | A node bound to a public interface required an RPC bearer token on `/v1/vote` and `/v1/block`, so peer validators could not gossip votes and the public network never finalized. | Vote and block gossip are now accepted without the local bearer token; both payloads are already signed and validated by the chain. Mutating wallet and auth routes still require the token. | public testnet `height=35 finalized=35`, `scripts/public-testnet.sh` |
 | 40 | Medium | The project had no public deployment proof. | `scripts/public-testnet.sh` starts three independent validators with a release binary, verifies signed peer records and finality, and supports public HTTPS seed URLs. A recorded run is in `docs/testnet-proof.md`. | `docs/testnet-proof.md` |
 | 41 | High | Outbound peer and wallet HTTP calls used `reqwest::Client::new()` with no deadline. A peer that accepted a connection and stopped responding could block the proposer loop indefinitely; the public testnet stalled at height 1640 while all three processes remained alive and answered RPC. | A shared client sets a 2s connect timeout and a 5s request timeout. All node gossip, sync, discovery, wallet and validation calls use it. | `http::tests::a_peer_that_never_responds_times_out`, testnet resumed from 1640 to 1679 after restart |
+| 42 | High | Finality could advance past the local head. `add_vote` finalized any height with two-thirds stake, including a height the node had not applied, and `apply_block` then rejected every missing block at or below `finalized_height` as `Finalized`. A node that saw future votes was permanently stranded: the public testnet's second validator reported height 3605 with finalized 3610 and stopped advancing. | Future votes are stored but only finalized once the local block exists; `try_finalize` requires the winning hash to match the local block at that height; `apply_block` rejects only blocks at or below the local head, so a node can catch up through an already-finalized range. | `finality_does_not_run_ahead_of_the_local_head`, `finality_ignores_a_fork_the_node_does_not_have`, `a_node_catches_up_through_a_height_it_already_finalized`; live node2 recovered from 3605 to 3615 after restart |
+| 43 | Medium | The node had no stable monitoring surface and the public deployment had no sustained soak. A finality or peer regression could only be seen by polling `/v1/status` by hand. | `GET /metrics` and `/v1/metrics` expose Prometheus gauges for height, finalized height, finality lag, finality ahead, validators, peers, mempool, relays, channels, uptime and build version. `scripts/soak-testnet.py` samples every public endpoint, writes CSV/JSON and fails on a stall, finality lag, a validator drop or a peer drop. | `docs/production-deployment.md`, 30-minute public soak |
+| 44 | Medium | Platform-native signing had no executable path, only a checklist. | `scripts/sign-platform-artifacts.sh` aligns and signs the APK with `apksigner`, signs the Windows CLI/installer/MSI with `osslsigncode` and timestamps, and signs the macOS app/DMG with `rcodesign`. `SIGN_MODE=owner` signs only configured platforms and never falls back to a test identity. A full run is recorded in `docs/platform-signing-proof.md`. | `docs/platform-signing-proof.md`; owner certificates still required for trusted distribution |
+| 45 | Medium | There was no physical Android-device path. | `.github/workflows/physical-android.yml` runs the existing smoke test on a self-hosted `linux,android` runner, downloads a release APK, installs it, asserts the resumed activity, captures a screenshot and logcat, and uploads the evidence. | workflow definition; blocked in this environment because `adb devices` is empty |
 
 ## New protocol work
 
@@ -122,19 +126,20 @@ The upgrade adds, and tests:
   still withhold peers or advertise many identities it controls. The peer book
   is bounded and deduplicated; seed reputation and independent seed sets remain
   operational work.
-* The public testnet proof is a short-lived three-validator run on runtime
-  hosts. It is not a mainnet ceremony, a long-running seed fleet or economic
-  traffic.
-* Platform-native signing is still blocked on owner certificates; the release
-  is checksummed and Sigstore-signed, not Authenticode/Apple/Android-signed.
+* The public deployment has a three-validator topology and a sustained soak,
+  but it is not a mainnet ceremony, an independent-operator seed fleet or
+  economic traffic.
+* Platform-native signing is implemented and proven with test identities; the
+  release is still not trusted by SmartScreen, Gatekeeper or Android until the
+  owner supplies the certificates.
 
 ## How to reproduce
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 175 tests
+cargo test --workspace --exclude nocturne-desktop   # 178 tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo audit                                        # no vulnerabilities
-./scripts/verify.sh                                # 36 live checks
+./scripts/verify.sh                                # 35 live checks
 ```
 
 `cargo audit` reports no vulnerabilities. It reports four unmaintained
@@ -142,6 +147,6 @@ dependencies (`bincode`, `chrono`, `paste`, `ttf-parser`) and one ignored
 advisory for `webbrowser 0.8.15`; see `.cargo/audit.toml`. `curve25519-dalek`
 and `smoltcp` were upgraded to remove the two actual vulnerabilities.
 
-`verify.sh` runs the workspace tests and 36 live checks, including the free
+`verify.sh` runs the workspace tests and 35 live checks, including the free
 tunnel, reputation-only Tier-1 claims, SG and EU escrow settlement, the
 earnings endpoint, the web build and a genesis bootstrap.

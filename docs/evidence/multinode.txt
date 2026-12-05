@@ -1,0 +1,8 @@
+  PASS node2 discovered node3 through the seed's /v1/peers
+  PASS node1 sees 3 validators
+  PASS node2 sees 3 validators
+  PASS node3 sees 3 validators
+  PASS all three processes advanced past height 3 (5 5 5)
+  PASS all three processes finalized a block (4 4 4)
+  PASS heights converge (spread <= 2)
+Summary  multi-process consensus passed

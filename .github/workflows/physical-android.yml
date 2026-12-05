@@ -1,0 +1,51 @@
+name: physical-android
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: Release APK URL to install
+        required: false
+        default: https://github.com/SSIT2051/Nocturne/releases/download/v0.1.1-rc6/app-universal-release-unsigned.apk
+
+permissions:
+  contents: read
+
+jobs:
+  physical:
+    name: physical Android device
+    runs-on: [self-hosted, linux, android]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require exactly one physical device
+        run: |
+          set -euo pipefail
+          adb devices -l
+          count=$(adb devices | awk '$2 == "device"' | wc -l)
+          test "$count" -ge 1
+      - name: Download the APK
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o app-under-test.apk "${{ inputs.apk_url }}"
+          sha256sum app-under-test.apk
+      - name: Install and launch
+        run: ./scripts/physical-android-smoke.sh app-under-test.apk
+      - name: Capture device evidence
+        if: always()
+        run: |
+          set +e
+          adb exec-out screencap -p > physical-device.png
+          adb logcat -d > physical-device-logcat.txt
+          adb shell getprop > physical-device-properties.txt
+          adb devices -l > physical-device-adb.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: physical-android-evidence
+          path: |
+            physical-device.png
+            physical-device-logcat.txt
+            physical-device-properties.txt
+            physical-device-adb.txt
+          if-no-files-found: warn

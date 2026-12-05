@@ -11,18 +11,21 @@ without another discovery phase.
 | --- | --- |
 | Scope and threat model | Written: [`external-audit.md`](external-audit.md), [`threat-model.md`](threat-model.md) |
 | Self-review | Written: [`audit-report.md`](audit-report.md) |
-| Independent audit | **Not performed** |
-| Production deployment proof | Operator runbook, signed release artifacts and a recorded three-validator public testnet; no mainnet deployment |
-| Mainnet gate | Closed until the independent audit completes |
+| Independent audit | **Not performed**; RFP ready in [`audit-rfp.md`](audit-rfp.md) |
+| Production deployment proof | Public three-validator deployment, `/v1/metrics`, 30-minute soak and [`production-deployment.md`](production-deployment.md); no mainnet deployment |
+| Platform signing | Native pipeline proven with test identities; owner certificates still missing ([`platform-signing-proof.md`](platform-signing-proof.md)) |
+| Mainnet gate | Closed until the independent audit completes ([`mainnet-readiness.md`](mainnet-readiness.md)) |
 
 ## Revision under audit
 
 Use the commit that carries the signed release tag. The tag is the immutable
-input; do not audit a moving branch.
+input; do not audit a moving branch. `v0.1.1-rc6` predates the finality and
+monitoring fixes in this change, so cut a new tag from the audited commit
+before engagement.
 
 ```bash
 git fetch --tags
-git checkout v0.1.1-rc6
+git checkout <release-tag>
 git rev-parse HEAD
 ```
 
@@ -57,15 +60,16 @@ The full list is in [`external-audit.md`](external-audit.md).
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --exclude nocturne-desktop   # 175 tests
+cargo test --workspace --exclude nocturne-desktop   # 178 tests
 cargo audit                                        # no vulnerabilities
-./scripts/verify.sh                                # 36 live checks
+./scripts/verify.sh                                # 35 live checks
 ./scripts/multinode.sh                             # consensus plus discovery
 ```
 
 CI also builds the Tauri AppImage, smoke-tests it headless, builds the native
 Android APK with `arm64-v8a` and `x86_64`, and boots it on an API 30 AOSP x86_64
-emulator. The tag build publishes checksums, GitHub build-provenance
+emulator. The run for the audited commit is recorded in `docs/evidence/ci.txt`
+(all jobs passed; the tag-only signed-release job is skipped on pull requests). The tag build publishes checksums, GitHub build-provenance
 attestations and keyless Sigstore bundles.
 
 ## Evidence an auditor should receive
@@ -79,9 +83,14 @@ attestations and keyless Sigstore bundles.
 - `docs/audit-report.md`, `docs/threat-model.md`, `docs/external-audit.md`.
 - The three-process harness output, including the signed-record discovery
   assertion.
-- The public testnet output and the independent Ed25519 record verification.
+- The public testnet output, the finality-ahead recovery log and the
+  independent Ed25519 record verification (`scripts/verify-peer-records.py`).
 - The Android emulator boot log and the resumed-activity assertion.
 - `scripts/physical-android-smoke.sh` output once real hardware is attached.
+- `.github/workflows/physical-android.yml` for a self-hosted physical device.
+- `docs/production-deployment.md` and the soak CSV/JSON from the public run.
+- `docs/platform-signing-proof.md` and the per-artifact verification logs.
+- `docs/audit-rfp.md`, the ready-to-send engagement request.
 
 ## Deliverables required from the firm
 
