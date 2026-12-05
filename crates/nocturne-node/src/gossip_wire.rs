@@ -292,7 +292,9 @@ pub fn sync_once(
 pub fn serve_once(stream: &mut TcpStream, blocks: &[nocturne_chain::Block]) -> io::Result<()> {
     match read_frame(stream)? {
         Some(Message::Request(request)) => {
-            let start = request.from.saturating_sub(1) as usize;
+            // blocks[i] sits at height i, so the first block to send for
+            // `from` is index `from`, not `from - 1`.
+            let start = request.from as usize;
             let end = (start + request.clamped().count as usize).min(blocks.len());
             let batch = blocks.get(start..end).unwrap_or(&[]).to_vec();
             write_frame(stream, &Message::Blocks(batch))?;
@@ -391,6 +393,48 @@ mod driver_tests {
         let err = sync_once(&mut client, greeting(0), &mut chain).expect_err("duplicate block");
         assert!(err.to_string().contains("bad block"), "got: {err}");
         assert_eq!(chain.height(), 0, "a refused block must not advance us");
+        server.join().expect("join");
+    }
+
+    #[test]
+    fn a_late_joiner_reaches_the_head() {
+        let validator = nocturne_crypto::Identity::generate();
+        let seed = || {
+            genesis(
+                &[nocturne_chain::GenesisAccount {
+                    identity: validator.clone(),
+                    balance: 10_000 * nocturne_chain::UNITS_PER_TOKEN,
+                    stake: 10_000 * nocturne_chain::UNITS_PER_TOKEN,
+                }],
+                0,
+            )
+        };
+        let (state, block0) = seed();
+        let mut chain_a = Chain::from_genesis(state, block0.clone());
+        let block1 = chain_a
+            .propose_block(&validator, Vec::new(), 1)
+            .expect("propose");
+        chain_a.apply_block(&block1).expect("apply on producer");
+        assert_eq!(chain_a.height(), 1);
+        let head_a = chain_a.head().hash();
+
+        let (state_b, block0_b) = seed();
+        let mut chain_b = Chain::from_genesis(state_b, block0_b.clone());
+        assert_eq!(chain_b.height(), 0);
+
+        let served = vec![block0.clone(), block1.clone()];
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(1)).expect("handshake");
+            serve_once(&mut stream, &served).expect("serve");
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let height = sync_once(&mut client, greeting(0), &mut chain_b).expect("sync");
+        assert_eq!(height, 1, "the late joiner must reach the producer's head");
+        assert_eq!(chain_b.head().hash(), head_a);
         server.join().expect("join");
     }
 
