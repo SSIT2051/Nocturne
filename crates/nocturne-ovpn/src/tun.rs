@@ -259,3 +259,95 @@ pub fn apply_config(applier: &mut dyn ConfigApplier, config: &PushedConfig) -> i
     }
     Ok(())
 }
+
+/// Runs a program. Injected so the commands a real applier issues can be
+/// checked without root.
+pub trait CommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> io::Result<()>;
+}
+
+/// Executes for real.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemRunner;
+
+impl CommandRunner for SystemRunner {
+    fn run(&self, program: &str, args: &[String]) -> io::Result<()> {
+        let status = std::process::Command::new(program).args(args).status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("{program} exited with {status}")))
+        }
+    }
+}
+
+/// Applies a pushed configuration with `ip`, and writes the resolver file.
+pub struct LinuxConfigApplier<'a> {
+    runner: &'a dyn CommandRunner,
+    interface: String,
+    resolver_path: String,
+}
+
+impl<'a> LinuxConfigApplier<'a> {
+    pub fn new(runner: &'a dyn CommandRunner, interface: &str) -> Self {
+        Self {
+            runner,
+            interface: interface.to_string(),
+            resolver_path: "/etc/resolv.conf".to_string(),
+        }
+    }
+
+    /// Point at a different resolver file, for tests and for chroots.
+    pub fn with_resolver(mut self, path: &str) -> Self {
+        self.resolver_path = path.to_string();
+        self
+    }
+}
+
+fn args(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+impl ConfigApplier for LinuxConfigApplier<'_> {
+    fn set_address(&mut self, address: Ipv4Addr, netmask: Ipv4Addr) -> io::Result<()> {
+        let prefix = u32::from(netmask).count_ones();
+        self.runner.run(
+            "ip",
+            &args(&[
+                "addr",
+                "add",
+                &format!("{address}/{prefix}"),
+                "dev",
+                &self.interface,
+            ]),
+        )?;
+        self.runner.run(
+            "ip",
+            &args(&["link", "set", "up", "dev", &self.interface]),
+        )
+    }
+
+    fn add_route(&mut self, network: Ipv4Addr, netmask: Ipv4Addr, gateway: Ipv4Addr) -> io::Result<()> {
+        let prefix = u32::from(netmask).count_ones();
+        self.runner.run(
+            "ip",
+            &args(&[
+                "route",
+                "add",
+                &format!("{network}/{prefix}"),
+                "via",
+                &gateway.to_string(),
+                "dev",
+                &self.interface,
+            ]),
+        )
+    }
+
+    fn set_dns(&mut self, servers: &[Ipv4Addr]) -> io::Result<()> {
+        let body: String = servers
+            .iter()
+            .map(|s| format!("nameserver {s}\n"))
+            .collect();
+        std::fs::write(&self.resolver_path, body)
+    }
+}

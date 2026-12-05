@@ -145,3 +145,59 @@ fn a_config_with_nothing_in_it_changes_nothing() {
     assert!(applier.routes.is_empty());
     assert!(applier.dns.is_empty());
 }
+
+#[test]
+fn the_real_applier_issues_the_right_commands() {
+    use nocturne_ovpn::tun::{apply_config, CommandRunner, ConfigApplier, LinuxConfigApplier};
+    use std::sync::Mutex;
+
+    struct Recorder(Mutex<Vec<(String, Vec<String>)>>);
+    impl CommandRunner for Recorder {
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<()> {
+            self.0.lock().unwrap().push((program.to_string(), args.to_vec()));
+            Ok(())
+        }
+    }
+
+    let dir = std::env::temp_dir().join("nocturne-resolver-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = dir.join("resolv.conf");
+
+    let recorder = Recorder(Mutex::new(Vec::new()));
+    let mut applier = LinuxConfigApplier::new(&recorder, "tun0")
+        .with_resolver(resolver.to_str().unwrap());
+
+    let pushed = parse_pushed(
+        "ifconfig 10.8.0.2 255.255.255.0,route 10.8.0.0 255.255.255.0 10.8.0.1,dhcp-option DNS 10.8.0.1",
+    );
+    apply_config(&mut applier, &pushed).unwrap();
+
+    let calls = recorder.0.lock().unwrap();
+    assert_eq!(calls[0].0, "ip");
+    assert_eq!(calls[0].1, vec!["addr", "add", "10.8.0.2/24", "dev", "tun0"]);
+    assert_eq!(calls[1].1, vec!["link", "set", "up", "dev", "tun0"]);
+    assert_eq!(calls[2].1, vec!["route", "add", "10.8.0.0/24", "via", "10.8.0.1", "dev", "tun0"]);
+
+    let written = std::fs::read_to_string(&resolver).unwrap();
+    assert_eq!(written, "nameserver 10.8.0.1\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failing_command_is_reported() {
+    use nocturne_ovpn::tun::{CommandRunner, ConfigApplier, LinuxConfigApplier};
+
+    struct Failing;
+    impl CommandRunner for Failing {
+        fn run(&self, _program: &str, _args: &[String]) -> std::io::Result<()> {
+            Err(std::io::Error::other("no permission"))
+        }
+    }
+
+    let runner = Failing;
+    let mut applier = LinuxConfigApplier::new(&runner, "tun0");
+    let err = applier
+        .set_address("10.8.0.2".parse().unwrap(), "255.255.255.0".parse().unwrap())
+        .unwrap_err();
+    assert_eq!(err.to_string(), "no permission");
+}
