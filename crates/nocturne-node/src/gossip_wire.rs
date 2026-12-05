@@ -398,3 +398,79 @@ mod driver_tests {
         server.join().expect("join");
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Deterministic xorshift so a failure is reproducible from the seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn bytes(&mut self, len: usize) -> Vec<u8> {
+            (0..len).map(|_| (self.next() & 0xff) as u8).collect()
+        }
+    }
+
+    /// Feed hostile buffers to every decoder. Nothing may panic, and a
+    /// decoder that accepts input must produce a value we can re-encode.
+    #[test]
+    fn decoders_survive_random_input() {
+        let mut rng = Rng(0x5eed_1234_abcd_0001);
+        for _ in 0..20_000 {
+            let len = (rng.next() % 96) as usize;
+            let buf = rng.bytes(len);
+
+            if let Some(a) = Announcement::decode(&buf) {
+                assert_eq!(Announcement::decode(&a.encode()), Some(a));
+            }
+            if let Some(r) = BlockRequest::decode(&buf) {
+                let clamped = r.clamped();
+                assert!((1..=BlockRequest::MAX_COUNT).contains(&clamped.count));
+            }
+            if let Some(h) = Hello::decode(&buf) {
+                assert_eq!(Hello::decode(&h.encode()), Some(h));
+            }
+            let _ = Message::decode(&buf);
+        }
+    }
+
+    /// A tag byte followed by garbage must never decode to a block batch
+    /// that the apply path would then trust.
+    #[test]
+    fn garbage_after_a_blocks_tag_is_rejected() {
+        let mut rng = Rng(0x1234_5678_9abc_def0);
+        for _ in 0..5_000 {
+            let len = (rng.next() % 64) as usize;
+            let mut buf = vec![TAG_BLOCKS];
+            buf.extend(rng.bytes(len));
+            assert!(Message::decode(&buf).is_none());
+        }
+    }
+
+    /// Frame lengths at the boundary are handled without allocating wildly.
+    #[test]
+    fn oversized_frames_are_refused_before_allocation() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            read_frame(&mut stream).map(|_| ())
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .write_all(&((MAX_FRAME as u32) + 1).to_be_bytes())
+            .expect("write");
+        assert!(server.join().expect("join").is_err());
+    }
+}
