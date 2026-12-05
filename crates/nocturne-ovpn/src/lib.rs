@@ -12,6 +12,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod keys;
 pub mod reliability;
 
 /// The opcodes OpenVPN defines. Values are the spec's, not ours.
