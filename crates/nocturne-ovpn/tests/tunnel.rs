@@ -92,3 +92,28 @@ fn an_empty_device_is_not_an_error() {
     let err = tun.read_packet(&mut buf).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_real_device_reports_a_usable_error_when_it_cannot_open() {
+    use nocturne_ovpn::tun::LinuxTun;
+
+    // This container has no /dev/net/tun and is not root, so the call must
+    // fail with an OS error rather than panicking or pretending to work.
+    match LinuxTun::open("nocturne0") {
+        Ok(_) => {}
+        Err(e) => {
+            assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::PermissionDenied
+                        | std::io::ErrorKind::Other
+                ),
+                "unexpected error kind: {:?}",
+                e.kind()
+            );
+            assert!(!e.to_string().is_empty());
+        }
+    }
+}

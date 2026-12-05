@@ -127,3 +127,87 @@ pub fn pump_tunnel(
 
     Ok(moved)
 }
+
+/// A real `/dev/net/tun` device. Opening one needs root or `CAP_NET_ADMIN`.
+#[cfg(target_os = "linux")]
+pub struct LinuxTun {
+    file: std::fs::File,
+    name: String,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct IfReq {
+    name: [u8; 16],
+    flags: i16,
+    _pad: [u8; 22],
+}
+
+#[cfg(target_os = "linux")]
+const TUNSETIFF: u64 = 0x4004_54ca;
+#[cfg(target_os = "linux")]
+const IFF_TUN: i16 = 0x0001;
+#[cfg(target_os = "linux")]
+const IFF_NO_PI: i16 = 0x1000;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+extern "C" {
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxTun {
+    pub const PATH: &'static str = "/dev/net/tun";
+
+    pub fn open(name: &str) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+
+        if name.len() >= 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "interface name must be shorter than 16 bytes",
+            ));
+        }
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(Self::PATH)?;
+
+        let mut req = IfReq {
+            name: [0u8; 16],
+            flags: IFF_TUN | IFF_NO_PI,
+            _pad: [0u8; 22],
+        };
+        req.name[..name.len()].copy_from_slice(name.as_bytes());
+
+        #[allow(unsafe_code)]
+        let rc = unsafe { ioctl(file.as_raw_fd(), TUNSETIFF, &mut req as *mut IfReq) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        Ok(Self {
+            file,
+            name: name.to_string(),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl TunDevice for LinuxTun {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn read_packet(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use std::io::Read;
+        self.file.read(buf)
+    }
+
+    fn write_packet(&mut self, packet: &[u8]) -> io::Result<usize> {
+        use std::io::Write;
+        self.file.write(packet)
+    }
+}
