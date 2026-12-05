@@ -15,6 +15,7 @@
 pub mod data;
 pub mod keymethod2;
 pub mod keys;
+pub mod link;
 pub mod prf;
 pub mod reliability;
 pub mod stream;
