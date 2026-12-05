@@ -138,9 +138,9 @@ skip a backed-off peer instead of hammering it.
 ## Verification
 
 ```
-cargo test --workspace --exclude nocturne-desktop   # 175 tests
+cargo test --workspace --exclude nocturne-desktop   # 178 tests
 cargo clippy --workspace --exclude nocturne-desktop --all-targets
-./scripts/verify.sh                                 # 36 live checks
+./scripts/verify.sh                                 # 35 live checks
 ```
 
 The live checks cover the free tunnel, SG and EU premium escrow with the

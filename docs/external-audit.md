@@ -44,11 +44,11 @@ independence, adversarial review or sign-off that a mainnet launch needs.
 ## Reproducible evidence
 
 ```bash
-cargo test --workspace --exclude nocturne-desktop   # 175 tests
+cargo test --workspace --exclude nocturne-desktop   # 178 tests
 cargo clippy --workspace --exclude nocturne-desktop --all-targets
 cargo fmt --all -- --check
 cargo audit
-./scripts/verify.sh                                # 36 live checks
+./scripts/verify.sh                                # 35 live checks
 ./scripts/multinode.sh                             # consensus plus discovery
 ```
 

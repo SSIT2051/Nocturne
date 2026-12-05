@@ -34,6 +34,8 @@ pub struct AppState {
     pub rate: RateLimiter,
     /// Cached state root, refreshed after every persisted block.
     pub state_root: std::sync::RwLock<[u8; 32]>,
+    /// Process start, used by the Prometheus uptime gauge.
+    pub started: Instant,
 }
 
 /// A small per-IP token bucket for expensive endpoints.
@@ -96,6 +98,7 @@ impl AppState {
             rpc_token,
             rate: RateLimiter::default(),
             state_root,
+            started: Instant::now(),
         }))
     }
 
@@ -132,6 +135,7 @@ impl AppState {
             rpc_token,
             rate: RateLimiter::default(),
             state_root,
+            started: Instant::now(),
         }))
     }
 

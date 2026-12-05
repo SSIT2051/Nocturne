@@ -79,10 +79,14 @@ front of it.
 ```bash
 curl -fsS https://node1.example.net/health
 curl -fsS https://node1.example.net/v1/status | jq '{height,finalized_height,validators,peers}'
+curl -fsS https://node1.example.net/v1/metrics | grep nocturne_
 curl -fsS https://node1.example.net/v1/peers | jq
 ```
 
 `/v1/status` reports height, finality, validator count and peer count.
+`/v1/metrics` exposes Prometheus gauges for height, finality lag, validators,
+peers, mempool, relays, channels and uptime. Forward `/v1/metrics` through the
+TLS proxy if a scraper is outside the host.
 `/v1/peers` returns the node's known peers plus its advertised URL. The
 `records` array contains signed `PeerRecord`s; `peers` is the legacy URL list.
 A new node seeded with one member should appear in that member's peer list
@@ -178,9 +182,30 @@ See `docs/testnet-proof.md` for a recorded public run.
 ## 11. Platform-native signing
 
 `./scripts/check-release-signing.sh` reports whether Android, Windows and
-macOS signing material is present. It never prints secret values. Until the
-owner supplies certificates, releases are checksummed and Sigstore-signed but
-not trusted by the operating systems. See `docs/release-signing.md`.
+macOS signing material is present. It never prints secret values.
+
+`./scripts/sign-platform-artifacts.sh` runs the native tools. With
+`SIGN_MODE=owner` it signs only platforms whose secrets are configured and
+skips the rest. With `SIGN_MODE=auto` it generates a local test identity for
+any missing platform so the pipeline can be exercised end to end. A test
+identity proves the signing and verification path; it is not trusted by
+Windows SmartScreen, Apple Gatekeeper or Android's update system. See
+`docs/release-signing.md`.
+
+## 12. Sustained soak and security scans
+
+```bash
+python3 scripts/soak-testnet.py \
+  --url https://node1.example.net --url https://node2.example.net \
+  --minutes 30 --interval 15 --out /tmp/nocturne-soak
+
+./scripts/security-scan.sh /tmp/nocturne-security
+```
+
+The soak fails on a stall, finality lag above three blocks, fewer than three
+validators or fewer than two peers. The security scan runs `cargo audit` and
+`cargo deny`; it is independent tooling, not a third-party audit. See
+`docs/production-deployment.md`.
 
 ## Production checklist
 
@@ -190,7 +215,8 @@ not trusted by the operating systems. See `docs/release-signing.md`.
 - [ ] At least one seed is reachable from every node.
 - [ ] RPC token set and the port is behind TLS or a private network.
 - [ ] Relay WAL directory is on persistent storage.
-- [ ] Monitoring covers height lag, finality lag, peer count and WAL depth.
+- [ ] Monitoring scrapes `/v1/metrics` for height, finality lag, peers and uptime.
 - [ ] Release artifact checksum and Sigstore provenance verified.
 - [ ] Platform-native signatures verified on Windows, macOS and Android.
+- [ ] A 30-minute public soak passes `scripts/soak-testnet.py`.
 - [ ] Every advertised peer record verifies against its Ed25519 identity.

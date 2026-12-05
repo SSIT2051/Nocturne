@@ -11,6 +11,7 @@ use std::time::Duration;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::header::{self, HeaderMap};
 use axum::http::{Method, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nocturne_chain::{Chain, SignedTx, Tx, TxKind, Vote};
@@ -31,6 +32,8 @@ fn bad_request(message: impl Into<String>) -> (StatusCode, String) {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/metrics", get(metrics))
+        .route("/v1/metrics", get(metrics))
         .route("/v1/status", get(status))
         .route("/v1/peers", get(peers))
         .route("/v1/blocks", get(blocks))
@@ -130,6 +133,67 @@ async fn peers(State(state): State<Arc<AppState>>) -> ApiResult<PeersResponse> {
         records: state.peers.records().await,
         advertise: state.peers.advertise().map(str::to_string),
     }))
+}
+
+async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let chain = state.chain.read().await;
+    let peers = state.peers.snapshot().await.len();
+    let mempool = state.mempool.read().await.len();
+    let lag = chain.height().saturating_sub(chain.finalized_height);
+    let ahead = chain.finalized_height.saturating_sub(chain.height());
+    let body = format!(
+        "# HELP nocturne_chain_height Current chain height.\n\
+         # TYPE nocturne_chain_height gauge\n\
+         nocturne_chain_height {}\n\
+         # HELP nocturne_finalized_height Last finalized height.\n\
+         # TYPE nocturne_finalized_height gauge\n\
+         nocturne_finalized_height {}\n\
+         # HELP nocturne_finality_lag_blocks Blocks behind the head.\n\
+         # TYPE nocturne_finality_lag_blocks gauge\n\
+         nocturne_finality_lag_blocks {}\n\
+         # HELP nocturne_finality_ahead_blocks Finalized heights the node has not applied.\n\
+         # TYPE nocturne_finality_ahead_blocks gauge\n\
+         nocturne_finality_ahead_blocks {}\n\
+         # HELP nocturne_validators Registered validators.\n\
+         # TYPE nocturne_validators gauge\n\
+         nocturne_validators {}\n\
+         # HELP nocturne_peers Known peer endpoints.\n\
+         # TYPE nocturne_peers gauge\n\
+         nocturne_peers {}\n\
+         # HELP nocturne_mempool_transactions Pending transactions.\n\
+         # TYPE nocturne_mempool_transactions gauge\n\
+         nocturne_mempool_transactions {}\n\
+         # HELP nocturne_relays Registered relays.\n\
+         # TYPE nocturne_relays gauge\n\
+         nocturne_relays {}\n\
+         # HELP nocturne_channels Open escrow channels.\n\
+         # TYPE nocturne_channels gauge\n\
+         nocturne_channels {}\n\
+         # HELP nocturne_uptime_seconds Process uptime.\n\
+         # TYPE nocturne_uptime_seconds gauge\n\
+         nocturne_uptime_seconds {}\n\
+         # HELP nocturne_build_info Build metadata.\n\
+         # TYPE nocturne_build_info gauge\n\
+         nocturne_build_info{{version=\"{}\"}} 1\n",
+        chain.height(),
+        chain.finalized_height,
+        lag,
+        ahead,
+        chain.state.validators().len(),
+        peers,
+        mempool,
+        chain.state.relays.len(),
+        chain.state.channels.len(),
+        state.started.elapsed().as_secs(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> ApiResult<StatusResponse> {

@@ -54,9 +54,17 @@ xcrun notarytool submit Nocturne.dmg \
 xcrun stapler staple Nocturne.dmg
 ```
 
-## Current status
+## Pipeline proof and current status
 
-The repository has no owner certificates, so the release job cannot perform
-these steps. `scripts/check-release-signing.sh` exits `2` with every required
+`scripts/sign-platform-artifacts.sh` performs the steps above. A full local run
+against `v0.1.1-rc6` signed and verified the APK, the Windows CLI/installer/MSI
+and the macOS app/DMG with generated test identities. See
+[`platform-signing-proof.md`](platform-signing-proof.md).
+
+The repository still has no owner certificates, so a trusted release cannot be
+produced. `scripts/check-release-signing.sh` exits `2` with every required
 secret marked `MISSING`. This is an external blocker, not a code gap: adding
 certificates to the repository would be a secret leak.
+
+Use `SIGN_MODE=owner` in CI or locally. It signs only the platforms whose
+secrets are present and skips the rest; it never substitutes a test identity.

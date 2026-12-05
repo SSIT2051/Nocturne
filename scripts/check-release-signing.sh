@@ -39,13 +39,17 @@ check APPLE_TEAM_ID
 check APPLE_APP_PASSWORD
 if command -v codesign >/dev/null && command -v xcrun >/dev/null; then
   echo "  present  codesign/xcrun"
+elif command -v rcodesign >/dev/null; then
+  echo "  present  rcodesign (signing only; notarization needs macOS)"
 else
-  echo "  MISSING  codesign/xcrun (macOS only)"
+  echo "  MISSING  codesign/xcrun or rcodesign"
   missing=1
 fi
 
 if [ "$missing" -ne 0 ]; then
   echo "BLOCKED: platform-native signing material is not configured"
+  echo "run SIGN_MODE=owner ./scripts/sign-platform-artifacts.sh <tag> <out> after configuring it"
   exit 2
 fi
 echo "READY: platform-native signing material is configured"
+echo "run SIGN_MODE=owner ./scripts/sign-platform-artifacts.sh <tag> <out>"

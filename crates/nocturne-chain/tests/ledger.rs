@@ -447,6 +447,75 @@ fn finality_needs_two_thirds_of_stake() {
 }
 
 #[test]
+fn finality_does_not_run_ahead_of_the_local_head() {
+    let mut f = fixture();
+    produce(&mut f.chain, &f.validators, vec![]);
+
+    let proposer_address = f.chain.next_proposer().unwrap();
+    let proposer = f
+        .validators
+        .iter()
+        .find(|v| v.address() == proposer_address)
+        .unwrap();
+    let timestamp = f.chain.head().header.timestamp + 12;
+    let block = f.chain.propose_block(proposer, vec![], timestamp).unwrap();
+    let hash = block.hash();
+
+    f.chain
+        .add_vote(Vote::new(2, hash, &f.validators[0]))
+        .unwrap();
+    f.chain
+        .add_vote(Vote::new(2, hash, &f.validators[1]))
+        .unwrap();
+    assert_eq!(
+        f.chain.finalized_height, 0,
+        "future votes must wait for the local block"
+    );
+
+    f.chain.apply_block(&block).unwrap();
+    assert_eq!(f.chain.finalized_height, 2);
+    assert_eq!(f.chain.finalized_hash(), Some(hash));
+}
+
+#[test]
+fn finality_ignores_a_fork_the_node_does_not_have() {
+    let mut f = fixture();
+    let block = produce(&mut f.chain, &f.validators, vec![]);
+    let mut fork = block.hash();
+    fork[0] ^= 1;
+
+    f.chain
+        .add_vote(Vote::new(1, fork, &f.validators[0]))
+        .unwrap();
+    f.chain
+        .add_vote(Vote::new(1, fork, &f.validators[1]))
+        .unwrap();
+    assert_eq!(f.chain.finalized_height, 0);
+    assert_ne!(f.chain.finalized_hash(), Some(fork));
+}
+
+#[test]
+fn a_node_catches_up_through_a_height_it_already_finalized() {
+    let mut f = fixture();
+    produce(&mut f.chain, &f.validators, vec![]);
+
+    let proposer_address = f.chain.next_proposer().unwrap();
+    let proposer = f
+        .validators
+        .iter()
+        .find(|v| v.address() == proposer_address)
+        .unwrap();
+    let timestamp = f.chain.head().header.timestamp + 12;
+    let block = f.chain.propose_block(proposer, vec![], timestamp).unwrap();
+
+    f.chain.finalized_height = 2;
+    f.chain
+        .apply_block(&block)
+        .expect("a missing block below the finalized height still applies");
+    assert_eq!(f.chain.height(), 2);
+}
+
+#[test]
 fn double_signing_is_slashed() {
     let mut f = fixture();
     let block = produce(&mut f.chain, &f.validators, vec![]);
