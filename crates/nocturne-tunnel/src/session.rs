@@ -42,6 +42,15 @@ impl Session<TcpStream> {
         .map_err(|_| TunnelError::Timeout)??;
 
         let (mut sink, mut source) = channel(secure).split();
+        if let Some(token) = cfg.token.as_deref() {
+            send_frame(
+                &mut sink,
+                &TunnelFrame::Auth {
+                    token: token.to_string(),
+                },
+            )
+            .await?;
+        }
         send_frame(
             &mut sink,
             &TunnelFrame::Connect {

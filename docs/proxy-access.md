@@ -26,8 +26,9 @@ it is written down because the gap is real, not because it is finished.
    `TunnelFrame::Auth { token }` frame, and `RelayConfig::authorize` takes a
    `TokenVerifier` that the relay consults before it dials anything. A session
    that skips the frame or presents a rejected token is closed with an
-   `Error { code: 2 }` frame and never reaches the network. The client does not
-   send the frame yet, so this is opt-in and off by default.
+   `Error { code: 2 }` frame and never reaches the network.
+   The client half is done too: `ClientConfig::token` makes `Session::open`
+   send `Auth` before `Connect`.
 3. Refusal semantics: a session with no token or a zero balance is closed
    before any bytes are forwarded, with a distinct reason so the client can
    tell "pay up" from "network down".
@@ -50,9 +51,8 @@ long-lived sessions, keeps the data path free of policy.
 
 ## Status
 
-Two of three pieces exist. The node answers the question
-(`/v1/auth/check`, verified live) and the relay has the gate
-(`TunnelFrame::Auth` plus `RelayConfig::authorize`). What is missing is the
-wire between them: nothing constructs a verifier that calls the node, and the
-client does not send the frame. With `authorize: None` — the default — the
-relay behaves exactly as before.
+Both ends exist and neither is connected. The node answers the question
+(`/v1/auth/check`), the relay has the gate, and the client sends the frame
+when `ClientConfig::token` is set. What is missing is the verifier: nothing
+implements `TokenVerifier` by calling the node, so `authorize` stays `None`
+and the relay behaves exactly as before.

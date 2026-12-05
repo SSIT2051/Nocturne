@@ -138,6 +138,7 @@ async fn socks_client_reaches_echo_through_relay_and_gets_a_receipt() {
         relay_addr: relay.addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        token: None,
     });
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -218,6 +219,7 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
         relay_addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        token: None,
     };
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -272,6 +274,7 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
         relay_addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        token: None,
     });
 
     let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -321,6 +324,7 @@ async fn bypassed_host_is_dialled_directly() {
         relay_addr: relay.addr,
         handshake_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        token: None,
     });
     let policy = Arc::new(ClientPolicy {
         bypass: vec!["127.0.0.1".into()],

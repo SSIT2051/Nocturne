@@ -32,6 +32,8 @@ pub struct ClientConfig {
     pub handshake_timeout: Duration,
     /// Timeout for the receipt exchange.
     pub receipt_timeout: Duration,
+    /// Bearer token presented to a relay that requires one.
+    pub token: Option<String>,
 }
 
 impl ClientConfig {
