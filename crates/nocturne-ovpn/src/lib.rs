@@ -12,6 +12,8 @@
 
 #![deny(unsafe_code)]
 
+pub mod reliability;
+
 /// The opcodes OpenVPN defines. Values are the spec's, not ours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
