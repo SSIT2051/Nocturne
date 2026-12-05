@@ -1,0 +1,108 @@
+//! A TLS handshake between two endpoints over real UDP sockets.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nocturne_ovpn::link::UdpLink;
+use nocturne_ovpn::session::{Endpoint, Session};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+
+fn configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
+    let generated =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("cert");
+    let cert = CertificateDer::from(generated.cert.der().to_vec());
+    let key = PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der());
+
+    let server = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key.into())
+        .expect("server config");
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).expect("root");
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    (Arc::new(client), Arc::new(server))
+}
+
+#[test]
+fn the_handshake_completes_over_udp() {
+    let (client_config, server_config) = configs();
+    let timeout = Duration::from_millis(100);
+
+    let client_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).expect("client link");
+    let server_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).expect("server link");
+    let client_addr = client_link.local_addr().expect("client addr");
+    let server_addr = server_link.local_addr().expect("server addr");
+
+    let client_tls =
+        nocturne_ovpn::session::client_endpoint(client_config, "localhost").expect("client tls");
+    let server_tls = rustls::ServerConnection::new(server_config).expect("server tls");
+
+    let mut client = Session::new(
+        client_link,
+        server_addr,
+        Endpoint::Client(client_tls),
+        [1u8; 8],
+    );
+    let mut server = Session::new(
+        server_link,
+        client_addr,
+        Endpoint::Server(server_tls),
+        [2u8; 8],
+    );
+
+    client.open().expect("open");
+
+    let mut rounds = 0;
+    while (client.is_handshaking() || server.is_handshaking()) && rounds < 64 {
+        client.flush().expect("client flush");
+        let _ = server.pump_once().expect("server pump");
+        server.flush().expect("server flush");
+        let _ = client.pump_once().expect("client pump");
+        rounds += 1;
+    }
+
+    assert!(
+        !client.is_handshaking(),
+        "client still handshaking after {rounds} rounds"
+    );
+    assert!(
+        !server.is_handshaking(),
+        "server still handshaking after {rounds} rounds"
+    );
+}
+
+#[test]
+fn a_datagram_from_an_unexpected_peer_is_refused() {
+    let (client_config, _) = configs();
+    let timeout = Duration::from_millis(50);
+    let link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).expect("link");
+    let stranger = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).expect("stranger");
+    let tls = nocturne_ovpn::session::client_endpoint(client_config, "localhost").expect("tls");
+
+    let mut session = Session::new(
+        link,
+        "127.0.0.1:1".parse().unwrap(),
+        Endpoint::Client(tls),
+        [3u8; 8],
+    );
+
+    let packet = nocturne_ovpn::ControlPacket {
+        opcode: nocturne_ovpn::Opcode::ControlV1,
+        key_id: 0,
+        session_id: [9u8; 8],
+        ack_ids: Vec::new(),
+        remote_session_id: None,
+        packet_id: 0,
+        payload: b"not from the peer".to_vec(),
+    };
+    stranger
+        .send(&packet, session.link.local_addr().expect("addr"))
+        .expect("send");
+
+    let err = session.pump_once().expect_err("must refuse");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
