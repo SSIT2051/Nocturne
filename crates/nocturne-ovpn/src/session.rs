@@ -53,6 +53,23 @@ impl Endpoint {
         }
     }
 
+    fn write_app(&mut self, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        match self {
+            Endpoint::Client(c) => c.writer().write_all(bytes),
+            Endpoint::Server(s) => s.writer().write_all(bytes),
+        }
+    }
+
+    fn read_app(&mut self) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        match self {
+            Endpoint::Client(c) => c.reader().read_to_end(&mut out).map(|_| out),
+            Endpoint::Server(s) => s.reader().read_to_end(&mut out).map(|_| out),
+        }
+    }
+
     fn process(&mut self) -> io::Result<()> {
         match self {
             Endpoint::Client(c) => c.process_new_packets().map(|_| ()).map_err(io::Error::other),
@@ -147,6 +164,47 @@ impl Session {
             self.endpoint.process()?;
         }
         Ok(true)
+    }
+
+    /// Write application bytes into the encrypted channel.
+    pub fn write_app(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.endpoint.write_app(bytes)
+    }
+
+    /// Read whatever plaintext has arrived. An empty result means nothing is
+    /// waiting, not that the channel failed.
+    pub fn read_app(&mut self) -> io::Result<Vec<u8>> {
+        match self.endpoint.read_app() {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Exchange until both sides have nothing left to say, up to `rounds`.
+    pub fn drive(&mut self, peer: &mut Session, rounds: usize) -> io::Result<()> {
+        for _ in 0..rounds {
+            self.flush()?;
+            let _ = peer.pump_once()?;
+            peer.flush()?;
+            let _ = self.pump_once()?;
+            if !self.is_handshaking() && !peer.is_handshaking() {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Run a fixed number of exchanges, regardless of handshake state. Used to
+    /// move application data once the channel is up.
+    pub fn exchange(&mut self, peer: &mut Session, rounds: usize) -> io::Result<()> {
+        for _ in 0..rounds {
+            self.flush()?;
+            let _ = peer.pump_once()?;
+            peer.flush()?;
+            let _ = self.pump_once()?;
+        }
+        Ok(())
     }
 
     pub fn is_handshaking(&self) -> bool {
