@@ -112,6 +112,7 @@ pub extern "system" fn Java_network_nocturne_app_tunnel_TunnelBridge_nativeStart
         relay_addr: relay,
         handshake_timeout: std::time::Duration::from_secs(12),
         receipt_timeout: std::time::Duration::from_secs(12),
+        token: std::env::var("NOCTURNE_TOKEN").ok(),
     });
     let stats = Arc::new(TunStats::default());
     let running = Arc::new(AtomicBool::new(true));

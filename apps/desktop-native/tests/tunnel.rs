@@ -67,6 +67,7 @@ async fn body(engine: &mut Engine) {
             max_session_bytes: 0,
             connect_timeout: Duration::from_secs(5),
             receipt_timeout: Duration::from_secs(5),
+            authorize: None,
         }),
         Arc::new(RelayStats::default()),
         tx,

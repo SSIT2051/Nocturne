@@ -103,6 +103,7 @@ async fn start_tunnel(
         relay_addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        token: std::env::var("NOCTURNE_TOKEN").ok(),
     });
 
     let listener = TcpListener::bind(SOCKS_ADDR)

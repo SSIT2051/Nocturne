@@ -98,6 +98,7 @@ fn build_client(
         relay_addr: addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        token: std::env::var("NOCTURNE_TOKEN").ok(),
     }))
 }
 
