@@ -374,6 +374,27 @@ mod driver_tests {
     }
 
     #[test]
+    fn a_batch_we_cannot_apply_aborts_the_pass() {
+        let (state, genesis_block) = genesis(&[], 0);
+        let chain_for_server = Chain::from_genesis(state, genesis_block.clone());
+        let served = chain_for_server.head().clone();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(9)).expect("handshake");
+            let _ = read_frame(&mut stream).expect("read");
+            write_frame(&mut stream, &Message::Blocks(vec![served])).expect("write");
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut chain = chain_at_genesis();
+        let err = sync_once(&mut client, greeting(0), &mut chain).expect_err("duplicate block");
+        assert!(err.to_string().contains("bad block"), "got: {err}");
+        assert_eq!(chain.height(), 0, "a refused block must not advance us");
+        server.join().expect("join");
+    }
+
+    #[test]
     fn serving_respects_the_requested_range() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
