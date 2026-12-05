@@ -1,321 +1,115 @@
-# Nocturne
+<p align="center">
+  <img src="assets/logo.svg" width="112" alt="Nocturne">
+</p>
 
-Private internet access, settled on chain. A peer-to-peer relay network written
-in Rust, with its own ledger so the people who carry your traffic get paid
-without an account, an invoice or a middleman.
+<h1 align="center">Nocturne</h1>
 
-Nocturne is a working prototype, not a hardened product. Read
-[Status](#status) before you rely on it for anything that matters.
+<p align="center">
+  Private internet access that pays the people who carry it.<br>
+  A peer-to-peer relay network with its own ledger, written in Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SSIT2051/Nocturne/actions/workflows/build.yml"><img alt="build" src="https://github.com/SSIT2051/Nocturne/actions/workflows/build.yml/badge.svg"></a>
+  <a href="https://github.com/SSIT2051/Nocturne/actions/workflows/cli.yml"><img alt="cli" src="https://github.com/SSIT2051/Nocturne/actions/workflows/cli.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-7c5cff"></a>
+</p>
+
+---
+
+Nocturne carries your traffic through relays run by strangers, and pays those
+strangers in a currency the network issues itself. There is no account, no
+invoice and no middleman. A client buys a short-lived token, a relay carries
+the bytes, and the relay settles what it earned against a signed receipt.
+
+It is also a **hobby project**. It is a working prototype with real tests and
+real measurements, not a hardened product. Read [Status](#status) before you
+trust it with anything that matters.
+
+## How it fits together
 
 ```
-   your device                relay                     destination
-  ┌──────────┐   X25519 +   ┌──────────┐   plain TCP   ┌───────────┐
-  │  client  │  ChaCha20    │  relay   │──────────────►│  server   │
-  │  SOCKS5  │─────────────►│  egress  │◄──────────────│           │
-  └────┬─────┘   receipts   └────┬─────┘               └───────────┘
-       │                         │
-       │ signed claim            │ signed claim
-       ▼                         ▼
-  ┌────────────────────────────────────────┐
-  │  Nocturne chain (NOCT)                 │
-  │  stake · registry · rewards · finality │
-  └────────────────────────────────────────┘
-
+   your device                  relay                      destination
+  ┌───────────┐   X25519 +  ┌───────────┐    plain TCP   ┌───────────┐
+  │  client   │  ChaCha20   │   relay   │ ────────────▶  │    web    │
+  │  (SOCKS)  │ ──────────▶ │  (exit)   │                └───────────┘
+  └─────┬─────┘             └─────┬─────┘
+        │ token                   │ signed receipt
+        ▼                         ▼
+  ┌──────────────────────────────────────┐
+  │  chain: accounts, stake, receipts    │
+  └──────────────────────────────────────┘
 ```
 
-## Why another tunnel
-
-Most VPNs ask you to trust a company. Tor asks you to accept latency and no
-incentive for exits. Nocturne tries a third position:
-
-- **No account, no logs.** Identities are Ed25519 keypairs. The relay learns an
-  address and a session, never a name.
-
-- **Paid in proportion to work.** Relays earn NOCT for bytes they actually
-  forward, proven by receipts both sides sign.
-
-- **Verifiable, not advertised.** Relay keys and prices live on chain. A client
-  pins the key it got from the registry, so a swapped relay is detected.
-
-- **Boring cryptography.** X25519, Ed25519, HKDF-SHA256, ChaCha20-Poly1305 and
-  BLAKE3 from well-reviewed Rust implementations. No custom primitives.
-
-- **One codebase, every platform.** The same Rust core powers the CLI, the
-  desktop shell, and (via WebAssembly) the browser extension.
-
-## What works today
-
-| Piece | State |
+| Crate | What it does |
 | --- | --- |
-| Wire protocol: handshake, framing, receipts | Working, unit and integration tested |
-| Tunnel: relay, SOCKS5 client front end, DNS policy | Working, end-to-end tested |
-| Ledger: accounts, staking, relay registry, rewards, finality, slashing | Working, 20 tests |
-| Node: HTTP RPC, proposer and voter loops, devnet orchestrator | Working |
-| Wallet CLI: balance, transfer, stake, register relay, claim | Working |
-| Web interface (Next.js, four routes, live RPC) | Working |
-| Browser extension (MV3, SOCKS5 switch) | Working, needs a local node |
-| Desktop shell (Tauri 2) | Code complete, needs Tauri system deps |
-| WASM crypto core | Builds for `wasm32-unknown-unknown` |
-| Audit | None. Do not use for real anonymity yet |
+| `nocturne-crypto` | keys, addresses, AEAD, receipts |
+| `nocturne-wire` | framing and handshake |
+| `nocturne-tunnel` | client, relay, session, policy |
+| `nocturne-chain` | ledger, transactions, staking |
+| `nocturne-node` | `nocturne` CLI: node, relay, socks, wallet |
+| `nocturne-tun` | TUN device for full-device routing |
+| `nocturne-mobile` | Android JNI surface |
+| `nocturne-wasm` | browser surface |
 
-## Quickstart
+## One CLI, every desktop and phone platform
 
-```bash
+The same `nocturne` binary runs as a client, a relay or a node. CI builds it
+for each platform and attaches the binaries to every release:
 
-# 1. Build
-cargo build --release
+| Platform | Target | Ships as |
+| --- | --- | --- |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | `nocturne-linux-x86_64` |
+| Linux arm64 | `aarch64-unknown-linux-gnu` | `nocturne-linux-aarch64` |
+| macOS Intel | `x86_64-apple-darwin` | `nocturne-macos-x86_64` |
+| macOS Apple silicon | `aarch64-apple-darwin` | `nocturne-macos-arm64` |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `nocturne-windows-x86_64.exe` |
+| Android | `aarch64-linux-android` | inside the APK |
 
-# 2. Start a complete local network:
-
-#    three validators, one relay, one SOCKS5 front end, one RPC endpoint.
-./target/release/nocturne devnet
-
-# 3. In another terminal, browse through it.
-curl --socks5-hostname 127.0.0.1:1080 https://example.com
-
-# 4. Watch the chain
-curl -s http://127.0.0.1:8545/v1/status | jq
-
-```
-
-`devnet` prints the generated keys. Everything lives in `./data/devnet`; delete
-that directory to start over.
-
-### Run the interface
+Builds happen in GitHub Actions only. Nothing is compiled on a server by hand.
 
 ```bash
-cd web
-npm install
-npm run dev      # http://localhost:3000
-
+nocturne keygen --phrase "your twelve words" --account browse
+nocturne wallet unlock --rpc http://127.0.0.1:8545
+nocturne socks --relay host:9000 --token "$NOCTURNE_TOKEN"
 ```
-
-The interface reads `http://127.0.0.1:8545` and falls back to clearly labelled
-sample data when no node is running.
-
-### Run the pieces by hand
-
-```bash
-
-# Identities
-nocturne keygen                       # prints an Ed25519 seed and X25519 seed
-
-# A validator node (RPC on :8545, 12s blocks)
-nocturne node --key <seed> --data-dir ./data/node
-
-# An exit relay, advertising itself on chain
-nocturne wallet register-relay \
-  --key <relay-seed> --rpc http://127.0.0.1:8545 \
-  --endpoint 203.0.113.10:9000 --price-per-mb 1000 --capacity-mbps 200
-nocturne relay --key <relay-seed> --listen 0.0.0.0:9000 --price-per-mb 1000
-
-# A client front end pinned to that relay's keys
-nocturne socks \
-  --relay 203.0.113.10:9000 \
-  --relay-identity <ed25519 hex from /v1/relays> \
-  --relay-static   <x25519 hex from /v1/relays>
-
-```
-
-## How a session works
-
-1. The client reads `/v1/relays` and picks a relay by price or capacity.
-2. It performs a mutually authenticated handshake: ephemeral X25519, a
-   signature over the transcript by both identities, HKDF to two directional
-   ChaCha20-Poly1305 keys.
-3. SOCKS5 `CONNECT` requests become tunnel frames. The relay opens the TCP
-   connection and refuses private, loopback and link-local destinations.
-4. On teardown the relay signs the byte counters, the client countersigns, and
-   both sides hold the same receipt.
-5. The client submits the receipt as a claim. The chain checks both signatures,
-   the relay's stake and the per-epoch cap, then pays from the relay reward pool.
-
-Full detail: [`docs/protocol.md`](docs/protocol.md).
-
-## The token
-
-NOCT is the unit that makes relaying worth doing. It is not sold, and this
-repository contains no sale mechanism.
-
-| Parameter | Value |
-| --- | --- |
-| Supply cap | 21,000,000 NOCT |
-| Decimals | 8 |
-| Initial block reward | 50 NOCT |
-| Halving | every 210,000 blocks |
-| Relay share of each block | 20% |
-| Validator stake | 10,000 NOCT |
-| Relay stake | 1,000 NOCT |
-| Claim cap | 1,000 NOCT per relay per epoch |
-| Epoch | 7,200 blocks (~24h at 12s) |
-| Unbonding | 100 blocks (~20 min) |
-| Transaction fees | paid to the block proposer |
-
-Emission follows a halving schedule that asymptotically approaches the cap. The
-reward pool is funded only by block rewards, so a relay can never be paid more
-than the network actually minted that epoch. Slashed stake is burned, which is
-the only way supply leaves circulation.
-
-Full detail: [`docs/tokenomics.md`](docs/tokenomics.md).
-
-## Security model
-
-**Protects against**
-
-- A passive ISP or Wi-Fi operator seeing which sites you visit.
-- A relay reading your traffic: it sees ciphertext and a destination host.
-
-- A relay lying about how many bytes it forwarded: it cannot produce your
-  signature.
-
-- A client lying about usage: it cannot produce the relay's signature.
-- A relay substituting its key: clients pin the key from the registry.
-
-- Replay of a receipt on another chain or in another epoch.
-- Double signing by a validator: stake is slashed to zero.
-
-**Does not protect against**
-
-- A global passive adversary correlating both ends of a session.
-- A compromised endpoint, browser or operating system.
-
-- A malicious relay that also controls the destination server.
-- Traffic analysis of timing and volume.
-
-- Anyone who has your seed.
-
-Full detail: [`docs/threat-model.md`](docs/threat-model.md).
-
-## Repository layout
-
-```
-crates/
-  nocturne-crypto/   hashing, AEAD, KDF, identities, addresses, receipts
-  nocturne-wire/     handshake and length-delimited encrypted frames
-  nocturne-tunnel/   relay, client, SOCKS5 front end, egress policy
-  nocturne-chain/    accounts, transactions, blocks, consensus, rewards
-  nocturne-node/     RPC, validator loops, devnet, wallet, CLI
-  nocturne-wasm/     browser bindings for the crypto core
-web/                 Next.js interface (static export)
-extension/           Manifest V3 browser extension
-apps/desktop/        Tauri 2 shell around the web export
-apps/desktop-native/ native Rust client for Linux, macOS and Windows (no webview)
-apps/android/        native Android client (Kotlin + Compose + VpnService)
-docs/                protocol, threat model, tokenomics
-
-```
-
-## Development
-
-```bash
-cargo test --workspace          # 118 tests
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p nocturne-wasm --target wasm32-unknown-unknown --release
-
-cd web && npm install && npm run build    # static export in web/out
-
-```
-
-The ledger and the tunnel are tested end to end: `crates/nocturne-chain/tests/ledger.rs`
-drives real blocks and votes, and `crates/nocturne-tunnel/tests/e2e.rs` runs a
-relay, a SOCKS5 client and an echo server over real sockets.
-
-## Two front ends
-
-```
-nocturne devnet
-
-#   SOCKS5 proxy   socks5://127.0.0.1:1080
-
-#   HTTP proxy     http://127.0.0.1:8080
-
-```
-
-The HTTP front end speaks `CONNECT`, which every browser understands, so nothing
-has to be installed to browse through a relay. Both front ends share the same
-session code, so accounting and receipts are identical.
-
-## Download
-
-Every push builds all four surfaces and publishes them to
-[releases](https://github.com/SSIT2051/Nocturne/releases):
-
-| Platform | Package |
-| --- | --- |
-| Linux | `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` |
-| macOS | `.dmg` (Apple silicon; build on an Intel mac for x86) |
-| Windows | `.msi`, `-setup.exe` |
-| Android | `.apk` from `apps/android` (arm64-v8a, x86_64), built in CI |
-
-The Android app in `apps/android` is a native build, not a wrapped webview:
-Compose draws the interface and `NocturneVpnService` feeds a `VpnService`
-descriptor to the smoltcp stack in `nocturne-tun`. To build it locally:
-
-```bash
-cargo ndk -t arm64-v8a -t x86_64 \
-  -o apps/android/app/src/main/jniLibs \
-  build -p nocturne-mobile --release
-cd apps/android && gradle assembleDebug
-```
-
-The packages are unsigned, so Windows SmartScreen and Android will warn once
-until a signing key is added.
-
-The AppImage bundles the interface, the Rust shell, WebKit and GTK inside one
-squashfs image, so it does not depend on a particular distribution's layout. It
-needs FUSE 2 (`libfuse2` on Debian and Ubuntu, `fuse2` on Fedora) plus the
-three libraries every desktop already has: the EGL loader (`libegl1`), the font
-stack (`libfontconfig1`) and glibc. GTK, WebKit and 201 support libraries
-travel inside the image, so no GTK or WebKit package is needed on the host and
-nothing is tied to a distribution's file layout. On hosts without FUSE run
-`./Nocturne_*.AppImage --appimage-extract-and-run`. The
-`linux-x86_64.tar.gz` is the same tree unpacked, so it runs from any directory
-with no FUSE at all: `tar xzf Nocturne_*_linux-x86_64.tar.gz && ./AppRun`.
-
-## Boosting and the market
-
-Two things make the token do work rather than sit in a wallet:
-
-* **Boost.** Lock NOCT behind a relay and its selection weight rises, up to 4x.
-  Boosters earn 40% of the extra revenue they create, paid from the relay's own
-  receipts and capped so a boost can never take more than half.
-
-* **Market.** Users bid a price ceiling per mebibyte; every block the chain
-  clears those bids against advertised capacity at a single uniform price. No
-  demand means the floor, scarce capacity means a higher price, and `/v1/market`
-  reports what it cleared at.
-
-## Unlock
-
-`POST /v1/auth/unlock` takes four words, derives the key on the local node and
-returns an hour long token. The browser tab holds the token, never the key, and
-`/v1/tx/boost` and `/v1/tx/bid` sign on the user's behalf.
 
 ## Status
 
-Prototype. Specifically:
+Working today: the tunnel, token gating, receipts and settlement, a devnet,
+the SOCKS front end, and a signed Android APK. Measured on a 0.6 vCPU box:
+33.6 MB/s bulk through the tunnel, 400 requests at 40 concurrent with no
+failures, flat memory across sessions.
 
-- No external security audit of the protocol, the handshake or the ledger.
-- The chain is single-process consensus with an in-memory mempool; there is no
-  peer-to-peer gossip layer yet, so a public network would need one.
+Not done yet: gossip between nodes, multi-hop routing, obfuscation, split
+tunnelling on Android and web, native GTK4/SwiftUI/WinUI shells, release
+signing with a real key, and an external audit. [docs/](docs) says what was
+measured and what was not.
 
-- The relay registry trusts the endpoint a relay advertises.
-- The browser extension needs the local daemon; it does not tunnel on its own.
+## Documentation
 
-- `apps/desktop-native` is the shipping desktop client on Linux, macOS and
-  Windows: one Rust binary per platform (winit + glow + egui), no webview, the
-  tunnel in-process. CI tests it, builds it on all three systems and launches
-  it under Xvfb on Linux. `apps/android` is the native phone client and
-  `apps/desktop` is the Tauri shell that still packages the web export.
-  See `docs/platforms.md`.
+- [Protocol](docs/protocol.md)
+- [Threat model](docs/threat-model.md)
+- [Platforms](docs/platforms.md)
+- [Settlement](docs/settlement.md)
+- [Token security review](docs/token-security.md)
+- [Scenario matrix](docs/scenario-matrix.md)
+- [Node sizing](docs/node-sizing.md)
+- [Android release](docs/android-release.md)
 
-- On Android only TCP and DNS are forwarded; UDP (including QUIC) is dropped so
-  nothing leaves the device unsealed. Apps fall back to TCP.
+## Contributing
 
-The next milestones are gossip and sync between nodes, a light client for
-mobile, and an audit of the handshake and receipt logic.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Small, tested, explained changes land
+fastest.
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [LICENSE](LICENSE).
+
+---
+
+<p align="center">
+  <sub>
+    Nocturne is a hobby project by <strong>Tahmid Ibrahim</strong>, who maintains it and leads development.
+  </sub>
+</p>

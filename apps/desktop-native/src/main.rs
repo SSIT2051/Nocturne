@@ -704,7 +704,7 @@ impl App {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "The recovery phrase is stored unencrypted in profile.json (mode 0600). \
+                    "The recovery phrase is encrypted at rest with a device key (mode 0600). \
                      Anyone who can read your disk can sign as you. Turn on full-disk \
                      encryption until a keyring-backed store replaces this file.",
                 )

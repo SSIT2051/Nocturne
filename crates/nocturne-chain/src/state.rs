@@ -239,10 +239,9 @@ impl State {
 
     /// Credit `amount` to `address`.
     pub fn credit(&mut self, address: Address, amount: u64) -> Result<(), ChainError> {
-        let account = self
-            .accounts
-            .get_mut(&address)
-            .ok_or(ChainError::InsufficientBalance)?;
+        // A recipient that has never held funds has no entry yet; create it
+        // rather than reporting the sender as short.
+        let account = self.accounts.entry(address).or_default();
         account.balance = account
             .balance
             .checked_add(amount)

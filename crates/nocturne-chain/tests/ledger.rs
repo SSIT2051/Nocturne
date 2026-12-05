@@ -704,3 +704,19 @@ fn bids_discover_a_bandwidth_price() {
     );
     assert!(roomy.market.supply_mb > 1_000_000);
 }
+
+#[test]
+fn transfer_reaches_an_address_that_has_never_held_funds() {
+    let mut f = fixture();
+    let fresh = Identity::generate();
+    assert_eq!(f.chain.state.balance(&fresh.address()), 0, "the recipient starts unknown");
+
+    let tx = SignedTx::sign(transfer(fresh.address(), 100 * UNIT, 0, UNIT), &f.user);
+    produce(&mut f.chain, &f.validators, vec![tx]);
+
+    assert_eq!(
+        f.chain.state.balance(&fresh.address()),
+        100 * UNIT,
+        "a first-time recipient must be credited"
+    );
+}
