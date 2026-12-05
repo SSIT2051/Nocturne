@@ -1,0 +1,9 @@
+[package]
+name = "nocturne-wg"
+version = "0.1.0"
+edition = "2021"
+description = "WireGuard transport primitives for Nocturne"
+license = "MIT"
+
+[dependencies]
+blake2 = "0.10"

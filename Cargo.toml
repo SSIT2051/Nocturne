@@ -5,6 +5,7 @@ members = [
     "crates/nocturne-wire",
     "crates/nocturne-tunnel",
     "crates/nocturne-tun",
+    "crates/nocturne-wg",
     "crates/nocturne-mobile",
     "crates/nocturne-chain",
     "crates/nocturne-node",

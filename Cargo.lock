@@ -3558,6 +3558,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nocturne-wg"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+]
+
+[[package]]
 name = "nocturne-wire"
 version = "0.1.0"
 dependencies = [
