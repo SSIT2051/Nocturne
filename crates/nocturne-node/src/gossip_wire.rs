@@ -23,16 +23,18 @@ const TAG_BLOCKS: u8 = 3;
 pub struct Hello {
     pub genesis: [u8; 32],
     pub height: u64,
+    pub hash: [u8; 32],
     pub listen_port: u16,
 }
 
 impl Hello {
-    pub const LEN: usize = 42;
+    pub const LEN: usize = 74;
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(Self::LEN);
         out.extend_from_slice(&self.genesis);
         out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&self.hash);
         out.extend_from_slice(&self.listen_port.to_le_bytes());
         out
     }
@@ -45,11 +47,14 @@ impl Hello {
         genesis.copy_from_slice(&bytes[..32]);
         let mut height = [0u8; 8];
         height.copy_from_slice(&bytes[32..40]);
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&bytes[40..72]);
         let mut port = [0u8; 2];
-        port.copy_from_slice(&bytes[40..42]);
+        port.copy_from_slice(&bytes[72..74]);
         Some(Self {
             genesis,
             height: u64::from_le_bytes(height),
+            hash,
             listen_port: u16::from_le_bytes(port),
         })
     }
@@ -153,6 +158,7 @@ mod tests {
         Hello {
             genesis: [genesis; 32],
             height,
+            hash: [0u8; 32],
             listen_port: 9000,
         }
     }
@@ -161,7 +167,7 @@ mod tests {
     fn a_hello_round_trips() {
         let greeting = hello(1, 12);
         assert_eq!(Hello::decode(&greeting.encode()), Some(greeting));
-        assert_eq!(Hello::decode(&[0u8; 41]), None);
+        assert_eq!(Hello::decode(&[0u8; 73]), None);
     }
 
     #[test]
@@ -257,6 +263,14 @@ pub fn sync_once(
     chain: &mut nocturne_chain::Chain,
 ) -> io::Result<u64> {
     let theirs = handshake(stream, ours)?;
+    // A competing head at our height that wins the tie-break: rewind to the
+    // block below it and pull the peer's version.
+    if theirs.height == chain.height() && theirs.hash < chain.head().hash() {
+        let target = chain.height().saturating_sub(1);
+        chain
+            .rollback_to(target)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("rollback: {e}")))?;
+    }
     if theirs.height <= chain.height() {
         return Ok(chain.height());
     }
@@ -322,6 +336,7 @@ mod driver_tests {
         Hello {
             genesis: [1; 32],
             height,
+            hash: [0u8; 32],
             listen_port: 9000,
         }
     }
@@ -435,6 +450,61 @@ mod driver_tests {
         let height = sync_once(&mut client, greeting(0), &mut chain_b).expect("sync");
         assert_eq!(height, 1, "the late joiner must reach the producer's head");
         assert_eq!(chain_b.head().hash(), head_a);
+        server.join().expect("join");
+    }
+
+    #[test]
+    fn a_competing_head_at_our_height_replaces_ours() {
+        let validator = nocturne_crypto::Identity::generate();
+        let seed = || {
+            genesis(
+                &[nocturne_chain::GenesisAccount {
+                    identity: validator.clone(),
+                    balance: 10_000 * nocturne_chain::UNITS_PER_TOKEN,
+                    stake: 10_000 * nocturne_chain::UNITS_PER_TOKEN,
+                }],
+                0,
+            )
+        };
+        // Two valid blocks at height 1 that differ only in timestamp.
+        let (state_a, block0) = seed();
+        let mut chain_a = Chain::from_genesis(state_a, block0.clone());
+        let (state_b, block0_b) = seed();
+        let mut chain_b = Chain::from_genesis(state_b, block0_b.clone());
+
+        // Pick timestamps so the server's head hash is the lower one: the
+        // tie-break must favour the peer for this test to exercise reorg.
+        let mut server_block = None;
+        let mut client_block = None;
+        for ts in 1..64u64 {
+            let a = chain_a.propose_block(&validator, Vec::new(), ts).expect("propose");
+            let b = chain_b.propose_block(&validator, Vec::new(), ts + 1000).expect("propose");
+            if a.hash() < b.hash() {
+                server_block = Some(a);
+                client_block = Some(b);
+                break;
+            }
+        }
+        let (server_block, client_block) =
+            (server_block.expect("found ordering"), client_block.expect("found ordering"));
+        chain_a.apply_block(&server_block).expect("apply on server");
+        chain_b.apply_block(&client_block).expect("apply on client");
+        assert!(chain_a.head().hash() < chain_b.head().hash(), "precondition");
+        assert_ne!(chain_a.head().hash(), chain_b.head().hash());
+
+        let served = vec![block0.clone(), server_block.clone()];
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(1)).expect("handshake");
+            serve_once(&mut stream, &served).expect("serve");
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let height = sync_once(&mut client, greeting(1), &mut chain_b).expect("sync");
+        assert_eq!(height, 1);
+        assert_eq!(chain_b.head().hash(), chain_a.head().hash(), "heads converge");
         server.join().expect("join");
     }
 
