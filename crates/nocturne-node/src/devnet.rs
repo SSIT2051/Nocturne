@@ -131,6 +131,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         relay_static.public_key(),
         client_identity.clone(),
         StaticKey::generate(),
+        None,
     ));
 
     println!();

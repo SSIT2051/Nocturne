@@ -115,6 +115,10 @@ enum Command {
         /// Client identity seed in hex. Generated if omitted.
         #[arg(long, env = "NOCTURNE_KEY")]
         key: Option<String>,
+        /// Bearer token from `/v1/auth/unlock`, for relays run with
+        /// `--require-token`.
+        #[arg(long, env = "NOCTURNE_TOKEN")]
+        token: Option<String>,
     },
     /// Wallet commands against a running node.
     Wallet {
@@ -339,6 +343,7 @@ async fn main() -> Result<()> {
             relay_identity,
             relay_static,
             key,
+            token,
         } => {
             let identity = match key {
                 Some(key) => parse_key(&key)?,
@@ -360,6 +365,7 @@ async fn main() -> Result<()> {
                 relay_static,
                 identity,
                 StaticKey::generate(),
+                token,
             )
             .await
         }

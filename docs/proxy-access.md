@@ -61,5 +61,5 @@ Both paths are covered by tests in `crates/nocturne-tunnel/tests/e2e.rs`:
 `gated_relay_refuses_a_client_without_a_token` (no token, and a token the
 verifier rejects, both get a SOCKS failure) and
 `gated_relay_admits_the_right_token` (the accepted token reaches the echo
-server). Still missing: a `--token` flag on the client CLI, so a real user
-cannot yet present one.
+server). The client CLI can now present one: `nocturne socks --token <bearer>` (or
+`NOCTURNE_TOKEN`), threaded into `ClientConfig::token`.

@@ -19,6 +19,7 @@ pub async fn run(
     relay_static: [u8; 32],
     identity: Identity,
     static_key: StaticKey,
+    token: Option<String>,
 ) -> Result<()> {
     run_with_http(
         listen,
@@ -28,6 +29,7 @@ pub async fn run(
         relay_static,
         identity,
         static_key,
+        token,
     )
     .await
 }
@@ -41,6 +43,7 @@ pub async fn run_with_http(
     relay_static: [u8; 32],
     identity: Identity,
     static_key: StaticKey,
+    token: Option<String>,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(%listen, relay = %relay_addr, "socks5 front end listening");
@@ -55,7 +58,7 @@ pub async fn run_with_http(
             relay_addr,
             handshake_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
-            token: None,
+            token: token.clone(),
         });
         let (http_tx, mut http_rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);
         tokio::spawn(async move {
