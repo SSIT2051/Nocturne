@@ -51,8 +51,12 @@ long-lived sessions, keeps the data path free of policy.
 
 ## Status
 
-Both ends exist and neither is connected. The node answers the question
-(`/v1/auth/check`), the relay has the gate, and the client sends the frame
-when `ClientConfig::token` is set. What is missing is the verifier: nothing
-implements `TokenVerifier` by calling the node, so `authorize` stays `None`
-and the relay behaves exactly as before.
+All three pieces exist and are wired: `nocturne relay --require-token` installs
+an `RpcVerifier` that asks the node, the relay refuses a session without a
+token or with one the node rejects, and a client carrying `ClientConfig::token`
+sends the frame before `Connect`. Without the flag the relay behaves exactly
+as before, which is what the devnet and the tunnel tests use.
+
+Still untested end to end: no CLI flag sets the client token yet, so the
+allow path has not been exercised through a real client. The refuse path is
+what the flag turns on.

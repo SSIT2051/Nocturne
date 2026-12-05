@@ -19,6 +19,7 @@ pub async fn run(
     static_key: StaticKey,
     price_per_mb: u64,
     rpc: String,
+    require_token: bool,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(
@@ -59,6 +60,11 @@ pub async fn run(
             max_session_bytes: 0,
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            authorize: if require_token {
+                Some(Arc::new(RpcVerifier { rpc: rpc.clone() }))
+            } else {
+                None
+            },
         });
         let identity = identity.clone();
         let rpc = rpc.clone();
@@ -97,6 +103,55 @@ pub async fn run(
 }
 
 /// Fetch the node's current epoch.
+/// Asks the node whether a token may use this relay.
+///
+/// Deliberately a plain HTTP/1.1 GET over a `TcpStream`: the relay already
+/// talks to the node on loopback, and pulling a client stack into the data
+/// path for one request per session is not worth it. The call blocks the
+/// calling task for at most 1.5 s; that is one handshake, not one packet.
+#[derive(Debug)]
+struct RpcVerifier {
+    rpc: String,
+}
+
+impl nocturne_tunnel::relay::TokenVerifier for RpcVerifier {
+    fn verify(&self, token: &str) -> bool {
+        use std::io::{Read, Write};
+
+        let url = format!("{}/v1/auth/check", self.rpc.trim_end_matches('/'));
+        let Some(rest) = url.strip_prefix("http://") else {
+            return false;
+        };
+        let (hostport, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/"),
+        };
+        let addr = if hostport.contains(':') {
+            hostport.to_string()
+        } else {
+            format!("{hostport}:80")
+        };
+        let Ok(mut stream) = std::net::TcpStream::connect(&addr) else {
+            return false;
+        };
+        let timeout = Some(Duration::from_millis(1500));
+        let _ = stream.set_read_timeout(timeout);
+        let _ = stream.set_write_timeout(timeout);
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        if stream.write_all(request.as_bytes()).is_err() {
+            return false;
+        }
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        match response.split("\r\n\r\n").nth(1) {
+            Some(body) => body.contains("\"authorized\":true"),
+            None => false,
+        }
+    }
+}
+
 async fn chain_epoch(rpc: &str) -> u64 {
     let url = format!("{}/v1/status", rpc.trim_end_matches('/'));
     match reqwest::get(&url).await {

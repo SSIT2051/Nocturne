@@ -121,6 +121,7 @@ pub async fn run(opts: DevnetOptions) -> Result<()> {
         relay_static.clone(),
         opts.price_per_mb,
         rpc_url.clone(),
+        false,
     ));
     tokio::spawn(socks_node::run_with_http(
         opts.socks,

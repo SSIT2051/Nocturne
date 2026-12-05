@@ -55,6 +55,7 @@ pub async fn run_with_http(
             relay_addr,
             handshake_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            token: None,
         });
         let (http_tx, mut http_rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);
         tokio::spawn(async move {
@@ -80,6 +81,7 @@ pub async fn run_with_http(
         relay_addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
+        token: None,
     });
 
     let (tx, mut rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);

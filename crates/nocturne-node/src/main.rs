@@ -92,6 +92,10 @@ enum Command {
         price_per_mb: u64,
         #[arg(long, default_value = "http://127.0.0.1:8545")]
         rpc: String,
+        /// Refuse clients that do not present a valid token from
+        /// `/v1/auth/unlock`. Without this the relay carries anyone.
+        #[arg(long)]
+        require_token: bool,
     },
     /// Run the local SOCKS5 front end.
     Socks {
@@ -314,6 +318,7 @@ async fn main() -> Result<()> {
             static_key,
             price_per_mb,
             rpc,
+            require_token,
         } => {
             let identity = parse_key(&key)?;
             let static_key = match static_key {
@@ -325,7 +330,7 @@ async fn main() -> Result<()> {
                 ),
                 None => StaticKey::generate(),
             };
-            relay_node::run(listen, identity, static_key, price_per_mb, rpc).await
+            relay_node::run(listen, identity, static_key, price_per_mb, rpc, require_token).await
         }
         Command::Socks {
             listen,
