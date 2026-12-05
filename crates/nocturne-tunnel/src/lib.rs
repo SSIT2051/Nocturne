@@ -18,6 +18,7 @@
 pub mod circuit;
 pub mod client;
 pub mod error;
+pub mod fallback;
 pub mod frame;
 pub mod http_proxy;
 pub mod net;
