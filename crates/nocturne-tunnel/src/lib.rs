@@ -15,6 +15,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod circuit;
 pub mod client;
 pub mod error;
 pub mod frame;
