@@ -106,3 +106,58 @@ fn a_datagram_from_an_unexpected_peer_is_refused() {
     let err = session.pump_once().expect_err("must refuse");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn key_method_two_crosses_the_live_session() {
+    use nocturne_ovpn::keymethod2::ClientRequest;
+
+    let (client_config, server_config) = configs();
+    let timeout = Duration::from_millis(100);
+    let client_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let server_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let client_addr = client_link.local_addr().unwrap();
+    let server_addr = server_link.local_addr().unwrap();
+
+    let mut client = Session::new(
+        client_link,
+        server_addr,
+        Endpoint::Client(
+            nocturne_ovpn::session::client_endpoint(client_config, "localhost").unwrap(),
+        ),
+        [7u8; 8],
+    );
+    let mut server = Session::new(
+        server_link,
+        client_addr,
+        Endpoint::Server(rustls::ServerConnection::new(server_config).unwrap()),
+        [8u8; 8],
+    );
+
+    client.open().unwrap();
+    client.drive(&mut server, 64).unwrap();
+
+    let request = ClientRequest {
+        key_source: [0x11; 32],
+        options: "V4".into(),
+        username: "tahmid".into(),
+        password: "hunter2".into(),
+    };
+    client.write_app(&request.encode()).unwrap();
+
+    let mut received = Vec::new();
+    for _ in 0..8 {
+        client.exchange(&mut server, 1).unwrap();
+        received = server.read_app().unwrap();
+        if !received.is_empty() {
+            break;
+        }
+    }
+
+    assert!(
+        !received.is_empty(),
+        "no plaintext; server dropped {}, client dropped {}",
+        server.dropped,
+        client.dropped
+    );
+    assert_eq!(ClientRequest::decode(&received), Some(request));
+}

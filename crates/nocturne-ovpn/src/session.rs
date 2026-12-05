@@ -61,13 +61,26 @@ impl Endpoint {
         }
     }
 
+    /// Read available plaintext. `read_to_end` would discard everything it
+    /// had already read when the reader reports WouldBlock, so this drains in
+    /// fixed-size reads and keeps what arrived.
     fn read_app(&mut self) -> io::Result<Vec<u8>> {
         use std::io::Read;
         let mut out = Vec::new();
-        match self {
-            Endpoint::Client(c) => c.reader().read_to_end(&mut out).map(|_| out),
-            Endpoint::Server(s) => s.reader().read_to_end(&mut out).map(|_| out),
+        let mut buf = [0u8; 4096];
+        let mut reader = match self {
+            Endpoint::Client(c) => c.reader(),
+            Endpoint::Server(s) => s.reader(),
+        };
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
         }
+        Ok(out)
     }
 
     fn process(&mut self) -> io::Result<()> {
