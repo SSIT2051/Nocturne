@@ -13,6 +13,7 @@
 #![deny(unsafe_code)]
 
 pub mod data;
+pub mod keymethod2;
 pub mod keys;
 pub mod prf;
 pub mod reliability;
