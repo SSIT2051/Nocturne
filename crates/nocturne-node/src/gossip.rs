@@ -5,6 +5,10 @@
 //! chains claim the same height the lower hash wins, which is arbitrary but
 //! deterministic: every node makes the same choice from the same inputs.
 
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
 /// A head claim from a peer, or our own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Announcement {
@@ -222,5 +226,126 @@ mod plan_tests {
                 Action::Announce { peer: addr(1) }
             ]
         );
+    }
+}
+
+/// A request for blocks starting at a height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockRequest {
+    pub from: u64,
+    pub count: u32,
+}
+
+impl BlockRequest {
+    pub const MAX_COUNT: u32 = 128;
+
+    /// Clamp a request so a peer cannot ask for the whole chain at once.
+    pub fn clamped(self) -> Self {
+        Self {
+            from: self.from,
+            count: self.count.min(Self::MAX_COUNT).max(1),
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        bincode::serialize(self).expect("fixed-size request always encodes")
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        bincode::deserialize(bytes).ok()
+    }
+}
+
+/// Serialise a run of blocks for the wire.
+pub fn encode_blocks(blocks: &[nocturne_chain::Block]) -> Vec<u8> {
+    bincode::serialize(blocks).expect("blocks always encode")
+}
+
+pub fn decode_blocks(bytes: &[u8]) -> Option<Vec<nocturne_chain::Block>> {
+    bincode::deserialize(bytes).ok()
+}
+
+/// Heights to serve for `request`, given the heights we hold, in order.
+pub fn next_range(available: &[u64], request: BlockRequest) -> Vec<u64> {
+    let request = request.clamped();
+    available
+        .iter()
+        .copied()
+        .filter(|h| *h >= request.from)
+        .take(request.count as usize)
+        .collect()
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_round_trips() {
+        let request = BlockRequest {
+            from: 42,
+            count: 8,
+        };
+        assert_eq!(BlockRequest::decode(&request.encode()), Some(request));
+    }
+
+    #[test]
+    fn a_garbage_request_is_rejected() {
+        assert_eq!(BlockRequest::decode(&[0xff; 3]), None);
+    }
+
+    #[test]
+    fn a_request_is_clamped_to_the_maximum() {
+        let clamped = BlockRequest {
+            from: 1,
+            count: 10_000,
+        }
+        .clamped();
+        assert_eq!(clamped.count, BlockRequest::MAX_COUNT);
+        assert_eq!(
+            BlockRequest {
+                from: 1,
+                count: 0
+            }
+            .clamped()
+            .count,
+            1
+        );
+    }
+
+    #[test]
+    fn only_heights_at_or_after_the_request_are_served() {
+        let available = [3, 4, 5, 6, 7];
+        let range = next_range(
+            &available,
+            BlockRequest {
+                from: 5,
+                count: 2,
+            },
+        );
+        assert_eq!(range, vec![5, 6]);
+    }
+
+    #[test]
+    fn a_request_past_the_head_serves_nothing() {
+        assert!(next_range(
+            &[1, 2, 3],
+            BlockRequest {
+                from: 9,
+                count: 4
+            }
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn an_empty_batch_round_trips() {
+        let bytes = encode_blocks(&[]);
+        assert_eq!(decode_blocks(&bytes), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_truncated_batch_is_rejected() {
+        assert_eq!(decode_blocks(&[1, 2, 3]), None);
     }
 }

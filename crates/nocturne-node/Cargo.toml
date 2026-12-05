@@ -18,7 +18,7 @@ nocturne-tunnel = { path = "../nocturne-tunnel" }
 nocturne-chain = { path = "../nocturne-chain" }
 anyhow.workspace = true
 thiserror.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 bincode.workspace = true
 hex.workspace = true
