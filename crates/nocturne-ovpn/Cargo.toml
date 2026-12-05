@@ -6,3 +6,6 @@ description = "OpenVPN protocol framing for Nocturne"
 license = "MIT"
 
 [dependencies]
+sha1 = "0.10"
+md-5 = "0.10"
+digest = "0.10"
