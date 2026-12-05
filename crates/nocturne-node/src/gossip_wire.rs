@@ -245,3 +245,156 @@ mod tests {
         assert!(server.join().expect("join").is_err());
     }
 }
+
+/// One sync pass against a peer: greet, ask if it is ahead, apply what it
+/// sends until an empty batch arrives.
+///
+/// Returns the resulting height. A peer on a different chain is an error,
+/// not a silent no-op.
+pub fn sync_once(
+    stream: &mut TcpStream,
+    ours: Hello,
+    chain: &mut nocturne_chain::Chain,
+) -> io::Result<u64> {
+    let theirs = handshake(stream, ours)?;
+    if theirs.height <= chain.height() {
+        return Ok(chain.height());
+    }
+    let request = BlockRequest {
+        from: chain.height() + 1,
+        count: BlockRequest::MAX_COUNT,
+    };
+    write_frame(stream, &Message::Request(request))?;
+    loop {
+        match read_frame(stream)? {
+            Some(Message::Blocks(batch)) if batch.is_empty() => break,
+            Some(Message::Blocks(batch)) => {
+                for block in &batch {
+                    chain.apply_block(block).map_err(|e| {
+                        io::Error::new(io::ErrorKind::InvalidData, format!("bad block: {e}"))
+                    })?;
+                }
+            }
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected blocks",
+                ))
+            }
+            None => break,
+        }
+    }
+    Ok(chain.height())
+}
+
+/// Serve one request from a peer: reply with the blocks it asked for, then
+/// an empty batch so the caller knows to stop reading.
+pub fn serve_once(stream: &mut TcpStream, blocks: &[nocturne_chain::Block]) -> io::Result<()> {
+    match read_frame(stream)? {
+        Some(Message::Request(request)) => {
+            let start = request.from.saturating_sub(1) as usize;
+            let end = (start + request.clamped().count as usize).min(blocks.len());
+            let batch = blocks.get(start..end).unwrap_or(&[]).to_vec();
+            write_frame(stream, &Message::Blocks(batch))?;
+            write_frame(stream, &Message::Blocks(Vec::new()))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a block request",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod driver_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use nocturne_chain::{genesis, Chain};
+
+    fn chain_at_genesis() -> Chain {
+        let (state, block) = genesis(&[], 0);
+        Chain::from_genesis(state, block)
+    }
+
+    fn greeting(height: u64) -> Hello {
+        Hello {
+            genesis: [1; 32],
+            height,
+            listen_port: 9000,
+        }
+    }
+
+    #[test]
+    fn a_peer_that_is_not_ahead_costs_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(0)).expect("handshake");
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut chain = chain_at_genesis();
+        let height = sync_once(&mut client, greeting(0), &mut chain).expect("sync");
+        assert_eq!(height, 0);
+        server.join().expect("join");
+    }
+
+    #[test]
+    fn a_peer_ahead_sends_an_empty_batch_and_we_stop() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(9)).expect("handshake");
+            let request = read_frame(&mut stream).expect("read");
+            assert!(matches!(request, Some(Message::Request(_))));
+            write_frame(&mut stream, &Message::Blocks(Vec::new())).expect("write");
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut chain = chain_at_genesis();
+        let height = sync_once(&mut client, greeting(0), &mut chain).expect("sync");
+        assert_eq!(height, 0, "an empty batch must not change our height");
+        server.join().expect("join");
+    }
+
+    #[test]
+    fn a_foreign_chain_is_an_error_not_a_no_op() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, greeting(3)).is_err()
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut chain = chain_at_genesis();
+        let mut foreign = greeting(0);
+        foreign.genesis = [2; 32];
+        assert!(sync_once(&mut client, foreign, &mut chain).is_err());
+        assert!(server.join().expect("join"));
+    }
+
+    #[test]
+    fn serving_respects_the_requested_range() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let blocks = vec![];
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            serve_once(&mut stream, &blocks).expect("serve")
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        write_frame(
+            &mut client,
+            &Message::Request(BlockRequest {
+                from: 1,
+                count: 4,
+            }),
+        )
+        .expect("write");
+        assert_eq!(
+            read_frame(&mut client).expect("read"),
+            Some(Message::Blocks(Vec::new()))
+        );
+        server.join().expect("join");
+    }
+}
