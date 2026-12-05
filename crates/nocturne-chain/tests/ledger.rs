@@ -720,3 +720,16 @@ fn transfer_reaches_an_address_that_has_never_held_funds() {
         "a first-time recipient must be credited"
     );
 }
+
+#[test]
+fn a_funded_but_unbound_account_can_send() {
+    let mut f = fixture();
+    let fresh = Identity::generate();
+    let fund = SignedTx::sign(transfer(fresh.address(), 100 * UNIT, 0, UNIT), &f.user);
+    produce(&mut f.chain, &f.validators, vec![fund]);
+
+    let spend = SignedTx::sign(transfer(f.validators[0].address(), 10 * UNIT, 0, 0), &fresh);
+    produce(&mut f.chain, &f.validators, vec![spend]);
+
+    assert_eq!(f.chain.state.balance(&fresh.address()), 90 * UNIT);
+}

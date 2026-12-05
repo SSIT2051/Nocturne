@@ -219,6 +219,12 @@ impl State {
     fn bind(&mut self, address: Address, pubkey: [u8; 32]) -> Result<(), ChainError> {
         match self.accounts.get_mut(&address) {
             Some(account) => {
+                // An account created by a credit has no key yet; the address is
+                // derived from the key, so the first sender may bind it.
+                if account.pubkey == [0u8; 32] {
+                    account.pubkey = pubkey;
+                    return Ok(());
+                }
                 if account.pubkey != pubkey {
                     return Err(ChainError::KeyMismatch);
                 }
