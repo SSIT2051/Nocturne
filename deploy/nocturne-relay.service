@@ -8,7 +8,7 @@ Type=simple
 User=nocturne
 Group=nocturne
 EnvironmentFile=/etc/nocturne/relay.env
-ExecStart=/usr/local/bin/nocturne-node relay \
+ExecStart=/usr/local/bin/nocturne relay \
   --listen 0.0.0.0:9000 \
   --price-per-mb 1000 \
   --rpc http://127.0.0.1:8545
