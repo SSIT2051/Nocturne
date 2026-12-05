@@ -1,50 +1,54 @@
 # Production readiness
 
-What is proven, what is not, and what "done" means for each open item.
-Nothing here is aspirational; every "proven" row has a test, a CI run or a
-measurement behind it.
+Live checklist. Baseline verified on `4166a7e` (main == origin/main):
+`build` 9/9 green, `cli` 5/5 artifacts green, `cargo test` on the six core
+crates 123 passed, 0 failed.
 
-## Proven
+## Verified
 
-| Area | Evidence |
+| Item | Evidence |
 | --- | --- |
-| Tunnel, load and failure handling | 100-scenario matrix: 98 pass, the 2 failures reproduce without the tunnel |
-| Token gating | relay refuses a request with no token; a funded token gets HTTP 200 |
-| Receipt settlement | relay credited from a signed receipt; balance delta equals the receipt |
-| Relay registration | live on devnet: transfer, stake to `MIN_RELAY_STAKE`, `relay registration submitted` |
-| First-time transfers | `credit()` creates the recipient; ledger test |
-| Funded account's first spend | `bind()` claims an unbound entry; ledger test |
-| Phrase at rest | ChaCha20-Poly1305 under a 0600 device key; three tests |
-| CI | nine build jobs green; CLI artifacts for four targets |
+| Tunnel under load | 100-scenario matrix, 98 pass; the 2 failures reproduce without the tunnel |
+| Token gate | no token refused, funded token 200, via the real `RpcVerifier` |
+| Token bound to identity | `verify_for` refuses a token presented by another key; 403 on mismatch; 2 tests |
+| Receipt settlement | balance delta equals the receipt amount |
+| Relay registration | live on devnet: fund, stake 1000 NOCT, register accepted |
+| Ledger | first-time credit and first-spend key binding fixed, both tested |
+| Phrase at rest | ChaCha20-Poly1305 under a 0600 device key; 3 tests |
+| Builds | 9 CI jobs, 5 CLI artifacts, all green on `4166a7e` |
 
-## Open, in the order they block production
+## Open, in dependency order
 
-| # | Requirement | State | What "done" means |
-| --- | --- | --- | --- |
-| 1 | Gossip and sync between nodes | Not started | Two nodes exchange blocks; a node that joins late reaches the same head |
-| 2 | Token bound to client identity | Not started | A token minted for one static key is refused when another key presents it |
-| 3 | Obfuscation | Not started | The wire is indistinguishable from ordinary TLS to a passive observer |
-| 4 | Untrusted Wi-Fi | Not started | A captive portal cannot strip or rewrite the handshake |
-| 5 | Split tunnelling and IPv6 parity | Partial: a bypass list and `block_ipv6` exist in the desktop profile, not in Android or web | The same policy object drives every client |
-| 6 | Native shells | Not started; one egui/Tauri binary | GTK4, SwiftUI and WinUI front ends over the same engine |
-| 7 | Release signing | Not started; APK is demo-signed | A key the maintainer holds signs every artifact, and the signature verifies |
-| 8 | External audit | Not started | A third party publishes findings and they are closed |
-| 9 | Multi-hop | Not started | A circuit of two or three relays, with the exit unable to see the entry |
-| 10 | Physical Android device | Blocked: no hardware | Install, connect, browse, settle, on a real phone |
-| 11 | Onboarding in every client | Partial | First run explains the model and produces a phrase on every platform |
+Order matters: multi-hop is meaningless with one node, and signing is
+meaningless while the protocol still moves.
 
-## Known limits that are not bugs
+1. **Gossip and sync** — peer discovery, block propagation, fork choice, a
+   late joiner reaching head. Blocks 2, 3 and the multi-node devnet.
+2. **Multi-node devnet** — a second operator funded independently of the
+   single 1000 NOCT client; today devnet cannot host two relays.
+3. **Multi-hop circuits** — entry/middle/exit, exit blind to entry.
+4. **Obfuscation** — wire indistinguishable from ordinary TLS to a passive
+   observer.
+5. **Untrusted Wi-Fi** — captive portal cannot strip or rewrite the handshake.
+6. **Client parity** — one policy object for split tunnelling and IPv6 across
+   desktop, Android and web.
+7. **Onboarding** — first-run explanation and phrase creation in every client.
+8. **Monitoring** — relay health, chain height, settlement failures.
+9. **Release signing** — maintainer-held key, signed artifacts, published
+   fingerprint. Deferred until the protocol stops changing.
+10. **Physical Android** — install, connect, browse, settle on hardware.
+11. **External audit** — third party, findings closed.
 
-- The public VPS exposes only SSH on 25490, so the relay is reachable through
-  a forward, not directly.
-- Devnet funds one client with 1000 NOCT, which is exactly the relay stake
-  minimum; a second operator needs a second funding path.
-- The `cli` workflow's `macos-13` job waits on a scarce runner; the other four
-  artifacts publish normally.
+## External dependencies
 
-## The honest summary
+- Provider-side NAT/firewall to expose the relay port; only 25490 is reachable.
+- A second independently reachable node for real gossip testing.
+- A maintainer-held signing key.
+- A physical Android device.
+- An independent auditor.
 
-The tunnel and the money path work. The privacy properties that justify the
-word "private" — gossip, obfuscation, multi-hop, binding — do not exist yet.
-Nocturne is a hobby project with a working core, and this document is the list
-of what stands between that and production.
+## Not claimed
+
+Security, privacy, anonymity and production readiness. None of the four is
+proven, and passing tests do not prove that a multi-hop network hides
+anything.
