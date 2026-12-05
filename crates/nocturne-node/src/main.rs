@@ -6,6 +6,8 @@ mod devnet;
 mod peers;
 #[allow(dead_code)]
 mod gossip;
+#[allow(dead_code)]
+mod gossip_wire;
 mod relay_node;
 mod rpc;
 mod socks_node;

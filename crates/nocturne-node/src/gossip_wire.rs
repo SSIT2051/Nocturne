@@ -1,0 +1,145 @@
+//! Length-prefixed gossip frames over a TCP connection.
+//!
+//! One frame is a tag byte and a payload: an announcement, a block
+//! request, or a batch of blocks. The reader refuses anything larger than
+//! `MAX_FRAME`, so a peer cannot make us allocate without bound.
+
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+
+use crate::gossip::{decode_blocks, encode_blocks, Announcement, BlockRequest};
+
+/// Largest frame accepted from a peer.
+pub const MAX_FRAME: usize = 1 << 20;
+
+const TAG_ANNOUNCE: u8 = 1;
+const TAG_REQUEST: u8 = 2;
+const TAG_BLOCKS: u8 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Announce(Announcement),
+    Request(BlockRequest),
+    Blocks(Vec<nocturne_chain::Block>),
+}
+
+impl Message {
+    pub fn encode(&self) -> Vec<u8> {
+        let (tag, payload) = match self {
+            Message::Announce(a) => (TAG_ANNOUNCE, a.encode().to_vec()),
+            Message::Request(r) => (TAG_REQUEST, r.encode()),
+            Message::Blocks(b) => (TAG_BLOCKS, encode_blocks(b)),
+        };
+        let mut out = Vec::with_capacity(payload.len() + 1);
+        out.push(tag);
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (tag, payload) = bytes.split_first()?;
+        match *tag {
+            TAG_ANNOUNCE => Announcement::decode(payload).map(Message::Announce),
+            TAG_REQUEST => BlockRequest::decode(payload).map(Message::Request),
+            TAG_BLOCKS => decode_blocks(payload).map(Message::Blocks),
+            _ => None,
+        }
+    }
+}
+
+/// Write one frame: a 4-byte big-endian length, then the message.
+pub fn write_frame(stream: &mut TcpStream, message: &Message) -> io::Result<()> {
+    let body = message.encode();
+    stream.write_all(&(body.len() as u32).to_be_bytes())?;
+    stream.write_all(&body)?;
+    stream.flush()
+}
+
+/// Read one frame. Returns `Ok(None)` on a clean close.
+pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Message>> {
+    let mut len = [0u8; 4];
+    match stream.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame length out of range",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Message::decode(&body)
+        .map(Some)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "undecodable frame"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    fn head(height: u64, byte: u8) -> Announcement {
+        Announcement {
+            height,
+            hash: [byte; 32],
+        }
+    }
+
+    #[test]
+    fn every_message_kind_round_trips() {
+        let cases = [
+            Message::Announce(head(7, 3)),
+            Message::Request(BlockRequest {
+                from: 8,
+                count: 16,
+            }),
+            Message::Blocks(Vec::new()),
+        ];
+        for case in cases {
+            assert_eq!(Message::decode(&case.encode()), Some(case));
+        }
+    }
+
+    #[test]
+    fn an_unknown_tag_is_rejected() {
+        assert_eq!(Message::decode(&[9, 0, 0]), None);
+        assert_eq!(Message::decode(&[]), None);
+    }
+
+    #[test]
+    fn frames_cross_a_real_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let sent = Message::Announce(head(42, 5));
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            read_frame(&mut stream).expect("read").expect("frame")
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        write_frame(&mut client, &sent).expect("write");
+        assert_eq!(server.join().expect("join"), sent);
+    }
+
+    #[test]
+    fn a_zero_length_frame_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            read_frame(&mut stream).map(|_| ())
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client.write_all(&0u32.to_be_bytes()).expect("write");
+        assert!(server.join().expect("join").is_err());
+    }
+}
