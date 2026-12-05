@@ -9,6 +9,8 @@
 //! KDF chain. Each is checked against the published BLAKE2s vector rather than
 //! only against itself.
 
+pub mod noise;
+
 use blake2::digest::{KeyInit, Mac};
 use blake2::{Blake2s256, Blake2sMac256, Digest};
 

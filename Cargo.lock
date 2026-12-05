@@ -3519,6 +3519,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nocturne-ovpn"
+version = "0.1.0"
+
+[[package]]
 name = "nocturne-tun"
 version = "0.1.0"
 dependencies = [
@@ -3562,6 +3566,7 @@ name = "nocturne-wg"
 version = "0.1.0"
 dependencies = [
  "blake2",
+ "chacha20poly1305",
 ]
 
 [[package]]

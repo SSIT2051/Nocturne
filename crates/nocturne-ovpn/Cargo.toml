@@ -1,0 +1,8 @@
+[package]
+name = "nocturne-ovpn"
+version = "0.1.0"
+edition = "2021"
+description = "OpenVPN protocol framing for Nocturne"
+license = "MIT"
+
+[dependencies]
