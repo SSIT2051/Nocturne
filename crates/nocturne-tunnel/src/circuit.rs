@@ -128,3 +128,134 @@ mod tests {
         assert!(plan(&relays(3), 0, 1, None).is_none());
     }
 }
+
+/// A hop's static key, paired with the address the client routes to.
+#[derive(Debug, Clone)]
+pub struct HopKey {
+    pub relay: Address,
+    pub key: nocturne_crypto::StaticPublicKey,
+}
+
+fn hop_key(secret: &[u8; 32], peer: &nocturne_crypto::StaticPublicKey) -> Option<[u8; 32]> {
+    let dh = nocturne_crypto::identity::ephemeral_dh(secret, peer).ok()?;
+    let mut material = Vec::with_capacity(64);
+    material.extend_from_slice(b"nocturne/onion");
+    material.extend_from_slice(&dh);
+    Some(nocturne_crypto::hash(&material))
+}
+
+fn frame(next: Option<&Address>, inner: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 20 + inner.len());
+    match next {
+        Some(address) => {
+            out.push(1);
+            out.extend_from_slice(address.as_bytes());
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(inner);
+    out
+}
+
+/// Parse a peeled frame into the next hop and the remaining bytes.
+pub fn unframe(bytes: &[u8]) -> Option<(Option<Address>, &[u8])> {
+    match bytes.first()? {
+        0 => Some((None, &bytes[1..])),
+        1 if bytes.len() >= 21 => {
+            let mut raw = [0u8; 20];
+            raw.copy_from_slice(&bytes[1..21]);
+            Some((Some(Address::from_bytes(raw)), &bytes[21..]))
+        }
+        _ => None,
+    }
+}
+
+/// Wrap `payload` in one layer per hop, outermost first hop last.
+pub fn seal(hops: &[HopKey], payload: &[u8], secret: &[u8; 32]) -> Option<Vec<u8>> {
+    if hops.is_empty() {
+        return None;
+    }
+    let nonce = nocturne_crypto::aead::nonce(0, 0);
+    let (ephemeral_secret, ephemeral_public) = nocturne_crypto::identity::ephemeral_keypair();
+    let mut inner = payload.to_vec();
+    for i in (0..hops.len()).rev() {
+        let next = hops.get(i + 1).map(|h| h.relay);
+        let key = hop_key(&ephemeral_secret, &hops[i].key)?;
+        let body = frame(next.as_ref(), &inner);
+        let sealed = nocturne_crypto::aead::seal(&key, &nonce, b"", &body).ok()?;
+        let mut layer = Vec::with_capacity(32 + sealed.len());
+        layer.extend_from_slice(&ephemeral_public);
+        layer.extend_from_slice(&sealed);
+        inner = layer;
+    }
+    Some(inner)
+}
+
+/// Remove one layer with a hop's secret key.
+pub fn peel(secret: &[u8; 32], layer: &[u8]) -> Option<(Option<Address>, Vec<u8>)> {
+    if layer.len() < 33 {
+        return None;
+    }
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(&layer[..32]);
+    let ephemeral_public = raw;
+    let key = hop_key(secret, &ephemeral_public)?;
+    let nonce = nocturne_crypto::aead::nonce(0, 0);
+    let body = nocturne_crypto::aead::open(&key, &nonce, b"", &layer[32..]).ok()?;
+    let (next, inner) = unframe(&body)?;
+    Some((next, inner.to_vec()))
+}
+
+#[cfg(test)]
+mod onion_tests {
+    use super::*;
+    use nocturne_crypto::StaticKey;
+
+    fn hops(n: usize) -> (Vec<HopKey>, Vec<StaticKey>) {
+        let mut keys = Vec::new();
+        let mut secrets = Vec::new();
+        for i in 0..n {
+            let secret = StaticKey::from_bytes([(i as u8) + 1; 32]);
+            keys.push(HopKey {
+                relay: Address::from_public_key(&secret.public_key()),
+                key: secret.public_key(),
+            });
+            secrets.push(secret);
+        }
+        (keys, secrets)
+    }
+
+    #[test]
+    fn each_hop_learns_only_the_next_one() {
+        let (keys, secrets) = hops(3);
+        let client = [99u8; 32];
+        let payload = b"GET /secret HTTP/1.1";
+        let mut layer = seal(&keys, payload, &client).expect("seal");
+        assert!(!layer.windows(payload.len()).any(|w| w == payload), "payload visible");
+
+        let (next, inner) = peel(&secrets[0].to_bytes(), &layer).expect("hop 1");
+        assert_eq!(next, Some(keys[1].relay));
+        layer = inner;
+
+        let (next, inner) = peel(&secrets[1].to_bytes(), &layer).expect("hop 2");
+        assert_eq!(next, Some(keys[2].relay));
+        layer = inner;
+
+        let (next, inner) = peel(&secrets[2].to_bytes(), &layer).expect("hop 3");
+        assert_eq!(next, None, "the exit has no next hop");
+        assert_eq!(inner, payload);
+    }
+
+    #[test]
+    fn the_entry_cannot_peel_a_later_layer() {
+        let (keys, secrets) = hops(3);
+        let layer = seal(&keys, b"payload", &[99u8; 32]).expect("seal");
+        let (_, inner) = peel(&secrets[0].to_bytes(), &layer).expect("hop 1");
+        assert!(peel(&secrets[0].to_bytes(), &inner).is_none(), "entry opened hop 2");
+    }
+
+    #[test]
+    fn an_empty_circuit_cannot_be_sealed() {
+        assert!(seal(&[], b"payload", &[1u8; 32]).is_none());
+    }
+}
