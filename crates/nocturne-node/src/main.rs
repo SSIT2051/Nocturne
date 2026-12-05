@@ -247,10 +247,11 @@ async fn main() -> Result<()> {
                 None => (Identity::generate(), StaticKey::generate()),
             };
             let text = format!(
-                "identity={}\nstatic_key={}\naddress={}\nstatic_public={}\n",
+                "identity={}\nstatic_key={}\naddress={}\nidentity_public={}\nstatic_public={}\n",
                 identity.to_hex(),
                 hex::encode(static_key.to_bytes()),
                 identity.address(),
+                hex::encode(identity.public_key()),
                 hex::encode(static_key.public_key())
             );
             match out {

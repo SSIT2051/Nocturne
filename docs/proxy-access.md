@@ -61,5 +61,18 @@ Both paths are covered by tests in `crates/nocturne-tunnel/tests/e2e.rs`:
 `gated_relay_refuses_a_client_without_a_token` (no token, and a token the
 verifier rejects, both get a SOCKS failure) and
 `gated_relay_admits_the_right_token` (the accepted token reaches the echo
-server). The client CLI can now present one: `nocturne socks --token <bearer>` (or
+server). The client CLI can present one: `nocturne socks --token <bearer>` (or
 `NOCTURNE_TOKEN`), threaded into `ClientConfig::token`.
+
+## Proven end to end
+
+Run against a live node, a relay started with `--require-token`, and the real
+`RpcVerifier`:
+
+- no token → `relay rejected the connection: authentication required`
+- token from `POST /v1/auth/unlock` for the funded devnet client → HTTP 200
+  through the tunnel
+
+That exercise found a real bug: the SOCKS front end built its `ClientConfig`
+with `token: None` while the HTTP front end passed the flag through, so a
+token-bearing user was still refused.

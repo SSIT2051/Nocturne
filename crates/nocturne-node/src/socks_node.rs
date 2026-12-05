@@ -84,7 +84,7 @@ pub async fn run_with_http(
         relay_addr,
         handshake_timeout: Duration::from_secs(10),
         receipt_timeout: Duration::from_secs(10),
-        token: None,
+        token: token.clone(),
     });
 
     let (tx, mut rx) = mpsc::channel::<nocturne_tunnel::Receipt>(64);
