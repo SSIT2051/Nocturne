@@ -114,3 +114,92 @@ mod tests {
         assert!(for_key_id(&m, 255, 16, 32).is_none());
     }
 }
+
+/// Keys currently usable, so a renegotiation can overlap.
+///
+/// A soft reset installs a new key id while the old one may still be in
+/// flight. Both stay valid until the old id is explicitly retired; dropping
+/// the old key the moment the new one arrives would break every packet the
+/// peer sent before it saw the reset.
+#[derive(Debug, Default)]
+pub struct KeyRing {
+    slots: Vec<(u8, KeyPair)>,
+}
+
+impl KeyRing {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Install a key id. Replaces any existing entry with the same id.
+    pub fn install(&mut self, key_id: u8, pair: KeyPair) {
+        self.slots.retain(|(id, _)| *id != key_id);
+        self.slots.push((key_id, pair));
+    }
+
+    pub fn get(&self, key_id: u8) -> Option<&KeyPair> {
+        self.slots.iter().find(|(id, _)| *id == key_id).map(|(_, k)| k)
+    }
+
+    /// Retire an old id once its packets can no longer arrive.
+    pub fn retire(&mut self, key_id: u8) -> bool {
+        let before = self.slots.len();
+        self.slots.retain(|(id, _)| *id != key_id);
+        self.slots.len() != before
+    }
+
+    pub fn ids(&self) -> Vec<u8> {
+        self.slots.iter().map(|(id, _)| *id).collect()
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    fn pair(fill: u8) -> KeyPair {
+        KeyPair {
+            send_cipher: vec![fill; 16],
+            send_mac: vec![fill; 32],
+            recv_cipher: vec![fill; 16],
+            recv_mac: vec![fill; 32],
+        }
+    }
+
+    #[test]
+    fn an_installed_key_is_readable() {
+        let mut ring = KeyRing::new();
+        ring.install(1, pair(7));
+        assert_eq!(ring.get(1), Some(&pair(7)));
+        assert_eq!(ring.get(0), None);
+    }
+
+    #[test]
+    fn renegotiation_overlaps_both_ids() {
+        let mut ring = KeyRing::new();
+        ring.install(0, pair(1));
+        ring.install(1, pair(2));
+        assert!(ring.get(0).is_some(), "the old id must still decrypt");
+        assert!(ring.get(1).is_some());
+    }
+
+    #[test]
+    fn retiring_drops_only_that_id() {
+        let mut ring = KeyRing::new();
+        ring.install(0, pair(1));
+        ring.install(1, pair(2));
+        assert!(ring.retire(0));
+        assert_eq!(ring.get(0), None);
+        assert!(ring.get(1).is_some());
+        assert!(!ring.retire(0), "retiring twice reports nothing to do");
+    }
+
+    #[test]
+    fn reinstalling_an_id_replaces_it() {
+        let mut ring = KeyRing::new();
+        ring.install(1, pair(1));
+        ring.install(1, pair(9));
+        assert_eq!(ring.get(1), Some(&pair(9)));
+        assert_eq!(ring.ids(), vec![1]);
+    }
+}
