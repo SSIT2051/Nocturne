@@ -69,6 +69,7 @@ async fn start_relay(price_per_mb: u64) -> (Relay, mpsc::Receiver<nocturne_tunne
         max_session_bytes: 0,
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        authorize: None,
     };
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
@@ -197,6 +198,7 @@ async fn relay_refuses_private_destination_when_policy_is_off() {
         max_session_bytes: 0,
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        authorize: None,
     };
     let server_cfg = server_config(&cfg);
     tokio::spawn(async move {
@@ -249,6 +251,7 @@ async fn hosted_relay_serves_a_peer_and_counts_what_it_earned() {
         max_session_bytes: 0,
         connect_timeout: Duration::from_secs(5),
         receipt_timeout: Duration::from_secs(5),
+        authorize: None,
     });
 
     let stats = Arc::new(nocturne_tunnel::RelayStats::default());

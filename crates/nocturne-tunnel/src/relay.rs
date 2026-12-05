@@ -16,6 +16,16 @@ use crate::net::resolve_target;
 use crate::socks5::Target;
 use nocturne_crypto::receipt::{Receipt, RECEIPT_VERSION};
 
+/// Decides whether a presented token may use the relay.
+///
+/// The relay does not know what a token means; the node does. Keeping this a
+/// trait lets the binary plug in an RPC call while the tunnel crate stays free
+/// of HTTP.
+pub trait TokenVerifier: std::fmt::Debug + Send + Sync {
+    /// `true` when the token is valid and the account behind it has credit.
+    fn verify(&self, token: &str) -> bool;
+}
+
 /// Relay behaviour and pricing.
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -35,6 +45,9 @@ pub struct RelayConfig {
     pub connect_timeout: Duration,
     /// Timeout for the receipt countersignature.
     pub receipt_timeout: Duration,
+    /// When set, a session must present a token this accepts before the relay
+    /// dials anything.
+    pub authorize: Option<std::sync::Arc<dyn TokenVerifier>>,
 }
 
 impl RelayConfig {
@@ -49,6 +62,7 @@ impl RelayConfig {
             max_session_bytes: 0,
             connect_timeout: Duration::from_secs(10),
             receipt_timeout: Duration::from_secs(10),
+            authorize: None,
         }
     }
 }
@@ -73,6 +87,36 @@ where
 {
     let session = secure.session().clone();
     let (mut sink, mut source) = channel(secure).split();
+
+    if let Some(verifier) = cfg.authorize.clone() {
+        let token = match timeout(cfg.connect_timeout, recv_frame(&mut source)).await {
+            Ok(Ok(Some(TunnelFrame::Auth { token }))) => token,
+            Ok(Ok(_)) => {
+                let _ = send_frame(
+                    &mut sink,
+                    &TunnelFrame::Error {
+                        code: 2,
+                        message: "authentication required".into(),
+                    },
+                )
+                .await;
+                return Err(TunnelError::Protocol("authentication required"));
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(TunnelError::Timeout),
+        };
+        if !verifier.verify(&token) {
+            let _ = send_frame(
+                &mut sink,
+                &TunnelFrame::Error {
+                    code: 2,
+                    message: "token rejected".into(),
+                },
+            )
+            .await;
+            return Err(TunnelError::Protocol("token rejected"));
+        }
+    }
 
     let target = match timeout(cfg.connect_timeout, recv_frame(&mut source)).await {
         Ok(Ok(Some(TunnelFrame::Connect { host, port }))) => Target::new(host, port),

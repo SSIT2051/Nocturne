@@ -17,6 +17,11 @@ pub const MAX_TUNNEL_FRAME: usize = 256 * 1024;
 /// Messages exchanged inside an established tunnel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TunnelFrame {
+    /// Present a bearer token before asking for anything.
+    ///
+    /// Sent as the first frame when the relay requires authorisation. A relay
+    /// that does not require it never reads this frame.
+    Auth { token: String },
     /// Ask the relay to dial a destination.
     Connect { host: String, port: u16 },
     /// The relay dialled the destination.

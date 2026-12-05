@@ -22,10 +22,12 @@ it is written down because the gap is real, not because it is finished.
    `authorized` is `balance > 0`. Verified against a running devnet: no token
    is 401, an unfunded phrase is `authorized: false`, the funded devnet client
    is `authorized: true` with a balance.
-2. A credential in the relay handshake. The sealed handshake already proves
-   possession of the client identity, so the cheapest correct design is to
-   have the client include its bearer token inside the first sealed frame and
-   have the relay verify it once per session, not per packet.
+2. ~~A credential in the relay handshake.~~ — **relay half done**: there is a
+   `TunnelFrame::Auth { token }` frame, and `RelayConfig::authorize` takes a
+   `TokenVerifier` that the relay consults before it dials anything. A session
+   that skips the frame or presents a rejected token is closed with an
+   `Error { code: 2 }` frame and never reaches the network. The client does not
+   send the frame yet, so this is opt-in and off by default.
 3. Refusal semantics: a session with no token or a zero balance is closed
    before any bytes are forwarded, with a distinct reason so the client can
    tell "pay up" from "network down".
@@ -48,7 +50,9 @@ long-lived sessions, keeps the data path free of policy.
 
 ## Status
 
-Half implemented. The node can now answer the question a relay needs to ask
-(`/v1/auth/check`), with the three cases verified live. The relay still does
-not ask it: the credential is not yet carried in the handshake, so the relay
-continues to forward any client that completes it.
+Two of three pieces exist. The node answers the question
+(`/v1/auth/check`, verified live) and the relay has the gate
+(`TunnelFrame::Auth` plus `RelayConfig::authorize`). What is missing is the
+wire between them: nothing constructs a verifier that calls the node, and the
+client does not send the frame. With `authorize: None` — the default — the
+relay behaves exactly as before.
