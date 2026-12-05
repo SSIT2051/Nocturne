@@ -4,7 +4,6 @@
 //! signs receipts; it never leaves the machine. The file is written with mode
 //! 0600 on Unix.
 
-use std::io::Read;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -116,7 +115,7 @@ fn device_key() -> std::io::Result<[u8; 32]> {
         std::fs::create_dir_all(parent)?;
     }
     let mut key = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
+    random_bytes(&mut key)?;
     std::fs::write(&path, key)?;
     #[cfg(unix)]
     {
@@ -128,15 +127,19 @@ fn device_key() -> std::io::Result<[u8; 32]> {
 
 fn random_nonce() -> std::io::Result<[u8; 12]> {
     let mut nonce = [0u8; 12];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    random_bytes(&mut nonce)?;
     Ok(nonce)
+}
+
+fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+    getrandom::getrandom(buf).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// Encrypt the phrase under a key derived from the device key and a fresh
 /// salt, so two machines never share a key even with the same phrase.
 fn seal_phrase(device: &[u8; 32], phrase: &str) -> std::io::Result<String> {
     let mut salt = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+    random_bytes(&mut salt)?;
     let key = derive(device, &salt);
     let nonce = random_nonce()?;
     let sealed = nocturne_crypto::aead::seal(&key, &nonce, b"nocturne-profile", phrase.as_bytes())

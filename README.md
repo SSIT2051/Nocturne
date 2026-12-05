@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="112" alt="Nocturne">
+  <img src="assets/logo.png" width="128" alt="Nocturne">
 </p>
 
 <h1 align="center">Nocturne</h1>

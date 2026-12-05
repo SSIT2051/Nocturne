@@ -3481,6 +3481,7 @@ dependencies = [
  "dirs 5.0.1",
  "eframe",
  "egui",
+ "getrandom 0.2.17",
  "hex",
  "nocturne-crypto",
  "nocturne-tunnel",
