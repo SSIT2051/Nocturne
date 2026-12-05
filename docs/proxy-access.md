@@ -57,6 +57,9 @@ token or with one the node rejects, and a client carrying `ClientConfig::token`
 sends the frame before `Connect`. Without the flag the relay behaves exactly
 as before, which is what the devnet and the tunnel tests use.
 
-Still untested end to end: no CLI flag sets the client token yet, so the
-allow path has not been exercised through a real client. The refuse path is
-what the flag turns on.
+Both paths are covered by tests in `crates/nocturne-tunnel/tests/e2e.rs`:
+`gated_relay_refuses_a_client_without_a_token` (no token, and a token the
+verifier rejects, both get a SOCKS failure) and
+`gated_relay_admits_the_right_token` (the accepted token reaches the echo
+server). Still missing: a `--token` flag on the client CLI, so a real user
+cannot yet present one.

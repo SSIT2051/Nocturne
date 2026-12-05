@@ -354,3 +354,92 @@ async fn bypassed_host_is_dialled_directly() {
         "a bypassed flow must not reach the relay"
     );
 }
+
+/// Accepts exactly one token, to stand in for the node's `/v1/auth/check`.
+#[derive(Debug)]
+struct OnlyToken(&'static str);
+
+impl nocturne_tunnel::relay::TokenVerifier for OnlyToken {
+    fn verify(&self, token: &str) -> bool {
+        token == self.0
+    }
+}
+
+async fn start_gated_relay() -> Relay {
+    let identity = Identity::generate();
+    let static_key = StaticKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cfg = RelayConfig {
+        identity: identity.clone(),
+        static_key: static_key.clone(),
+        price_per_mb: 1_000,
+        epoch: 3,
+        allow_private_targets: true,
+        max_session_bytes: 0,
+        connect_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+        authorize: Some(Arc::new(OnlyToken("paid"))),
+    };
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let cfg = cfg.clone();
+            tokio::spawn(async move {
+                let mut replay = ReplayCache::new(600);
+                let Ok(secure) =
+                    SecureStream::accept(socket, &server_config(&cfg), &mut replay).await
+                else {
+                    return;
+                };
+                let _ = serve_session(secure, &cfg).await;
+            });
+        }
+    });
+    Relay {
+        addr,
+        identity,
+        static_key,
+    }
+}
+
+async fn attempt(relay: &Relay, echo: SocketAddr, token: Option<&str>) -> bool {
+    let cfg = Arc::new(ClientConfig {
+        identity: Identity::generate(),
+        static_key: StaticKey::generate(),
+        relay_static: relay.static_key.public_key(),
+        relay_identity: relay.identity.public_key(),
+        relay_addr: relay.addr,
+        handshake_timeout: Duration::from_secs(5),
+        receipt_timeout: Duration::from_secs(5),
+        token: token.map(str::to_string),
+    });
+    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (socket, _) = socks_listener.accept().await.unwrap();
+        let _ = proxy_one(&cfg, socket).await;
+    });
+    let mut app = TcpStream::connect(socks_addr).await.unwrap();
+    socks_request(&mut app, echo).await
+}
+
+#[tokio::test]
+async fn gated_relay_refuses_a_client_without_a_token() {
+    let echo = echo_server().await;
+    let relay = start_gated_relay().await;
+    assert!(!attempt(&relay, echo, None).await, "no token must be refused");
+    assert!(
+        !attempt(&relay, echo, Some("unpaid")).await,
+        "a rejected token must be refused"
+    );
+}
+
+#[tokio::test]
+async fn gated_relay_admits_the_right_token() {
+    let echo = echo_server().await;
+    let relay = start_gated_relay().await;
+    assert!(attempt(&relay, echo, Some("paid")).await, "valid token must pass");
+}
