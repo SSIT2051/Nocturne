@@ -12,12 +12,52 @@ use crate::gossip::{decode_blocks, encode_blocks, Announcement, BlockRequest};
 /// Largest frame accepted from a peer.
 pub const MAX_FRAME: usize = 1 << 20;
 
+const TAG_HELLO: u8 = 4;
 const TAG_ANNOUNCE: u8 = 1;
 const TAG_REQUEST: u8 = 2;
 const TAG_BLOCKS: u8 = 3;
 
+/// Opening greeting. Two nodes that disagree on the genesis hash are on
+/// different chains and must not exchange blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hello {
+    pub genesis: [u8; 32],
+    pub height: u64,
+    pub listen_port: u16,
+}
+
+impl Hello {
+    pub const LEN: usize = 42;
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::LEN);
+        out.extend_from_slice(&self.genesis);
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&self.listen_port.to_le_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::LEN {
+            return None;
+        }
+        let mut genesis = [0u8; 32];
+        genesis.copy_from_slice(&bytes[..32]);
+        let mut height = [0u8; 8];
+        height.copy_from_slice(&bytes[32..40]);
+        let mut port = [0u8; 2];
+        port.copy_from_slice(&bytes[40..42]);
+        Some(Self {
+            genesis,
+            height: u64::from_le_bytes(height),
+            listen_port: u16::from_le_bytes(port),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    Hello(Hello),
     Announce(Announcement),
     Request(BlockRequest),
     Blocks(Vec<nocturne_chain::Block>),
@@ -26,6 +66,7 @@ pub enum Message {
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
         let (tag, payload) = match self {
+            Message::Hello(h) => (TAG_HELLO, h.encode()),
             Message::Announce(a) => (TAG_ANNOUNCE, a.encode().to_vec()),
             Message::Request(r) => (TAG_REQUEST, r.encode()),
             Message::Blocks(b) => (TAG_BLOCKS, encode_blocks(b)),
@@ -39,6 +80,7 @@ impl Message {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (tag, payload) = bytes.split_first()?;
         match *tag {
+            TAG_HELLO => Hello::decode(payload).map(Message::Hello),
             TAG_ANNOUNCE => Announcement::decode(payload).map(Message::Announce),
             TAG_REQUEST => BlockRequest::decode(payload).map(Message::Request),
             TAG_BLOCKS => decode_blocks(payload).map(Message::Blocks),
@@ -77,6 +119,23 @@ pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Message>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "undecodable frame"))
 }
 
+/// Exchange greetings with a peer. Returns the peer's hello, or an error
+/// when the chains differ.
+pub fn handshake(stream: &mut TcpStream, ours: Hello) -> io::Result<Hello> {
+    write_frame(stream, &Message::Hello(ours))?;
+    match read_frame(stream)? {
+        Some(Message::Hello(theirs)) if theirs.genesis == ours.genesis => Ok(theirs),
+        Some(Message::Hello(_)) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "peer is on a different chain",
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "peer did not greet us",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,9 +149,52 @@ mod tests {
         }
     }
 
+    fn hello(genesis: u8, height: u64) -> Hello {
+        Hello {
+            genesis: [genesis; 32],
+            height,
+            listen_port: 9000,
+        }
+    }
+
+    #[test]
+    fn a_hello_round_trips() {
+        let greeting = hello(1, 12);
+        assert_eq!(Hello::decode(&greeting.encode()), Some(greeting));
+        assert_eq!(Hello::decode(&[0u8; 41]), None);
+    }
+
+    #[test]
+    fn peers_on_the_same_chain_greet_each_other() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, hello(7, 3)).expect("handshake")
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let theirs = handshake(&mut client, hello(7, 1)).expect("handshake");
+        assert_eq!(theirs.height, 3);
+        assert_eq!(server.join().expect("join").height, 1);
+    }
+
+    #[test]
+    fn peers_on_different_chains_are_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            handshake(&mut stream, hello(7, 3)).is_err()
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        assert!(handshake(&mut client, hello(9, 1)).is_err());
+        assert!(server.join().expect("join"));
+    }
+
     #[test]
     fn every_message_kind_round_trips() {
         let cases = [
+            Message::Hello(hello(1, 1)),
             Message::Announce(head(7, 3)),
             Message::Request(BlockRequest {
                 from: 8,
