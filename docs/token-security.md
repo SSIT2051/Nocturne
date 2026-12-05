@@ -15,9 +15,8 @@ Review of `crates/nocturne-node/src/auth.rs` and the relay gate.
 
 ## What is weak
 
-1. **No rate limit on `/v1/auth/unlock`.** A passphrase can be guessed as fast
-   as the RPC accepts requests. This is the one real hole: 192-bit tokens are
-   irrelevant if the thing that mints them can be brute forced.
+1. ~~No rate limit on `/v1/auth/unlock`.~~ Fixed: ten attempts per rolling
+   minute, then `429 Too Many Requests`. `unlock_is_rate_limited` covers it.
 2. **Bearer semantics.** A token is not bound to the client identity that
    presents it, so anyone who reads it can spend the account's balance. On
    loopback that is acceptable; over a network it is not.

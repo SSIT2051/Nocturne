@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nocturne_crypto::Identity;
 use serde::Serialize;
@@ -41,7 +41,14 @@ struct Entry {
 #[derive(Default)]
 pub struct Sessions {
     inner: Mutex<BTreeMap<String, Entry>>,
+    /// Unlock attempts inside the current window, oldest first.
+    attempts: Mutex<std::collections::VecDeque<std::time::Instant>>,
 }
+
+/// Attempts allowed per window. A passphrase is only as strong as the number
+/// of guesses it survives, and nothing else throttles `/v1/auth/unlock`.
+const UNLOCK_WINDOW: Duration = Duration::from_secs(60);
+const UNLOCK_ATTEMPTS: usize = 10;
 
 impl std::fmt::Debug for Sessions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,6 +59,19 @@ impl std::fmt::Debug for Sessions {
 impl Sessions {
     /// Derive the identity for `phrase` and mint a token for it.
     pub fn unlock(&self, phrase: &str, account: &str) -> Result<(String, Session), String> {
+        {
+            let mut attempts = self.attempts.lock().expect("attempt lock");
+            while attempts
+                .front()
+                .is_some_and(|at| at.elapsed() > UNLOCK_WINDOW)
+            {
+                attempts.pop_front();
+            }
+            if attempts.len() >= UNLOCK_ATTEMPTS {
+                return Err("too many unlock attempts, wait a minute".into());
+            }
+            attempts.push_back(std::time::Instant::now());
+        }
         let identity =
             nocturne_crypto::identity_from_phrase(phrase, account).map_err(|e| e.to_string())?;
         let expires_at = now() + SESSION_TTL_SECS;
@@ -124,6 +144,21 @@ fn getrandom_fill(out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[test]
+    fn unlock_is_rate_limited() {
+        let sessions = Sessions::default();
+        for i in 0..UNLOCK_ATTEMPTS {
+            assert!(
+                sessions.unlock("correct horse battery staple", "browse").is_ok(),
+                "attempt {i} should be allowed"
+            );
+        }
+        let refused = sessions.unlock("correct horse battery staple", "browse");
+        assert!(refused.is_err(), "the attempt after the window limit must fail");
+        assert!(refused.unwrap_err().starts_with("too many"));
+    }
 
     #[test]
     fn unlock_returns_a_working_token() {

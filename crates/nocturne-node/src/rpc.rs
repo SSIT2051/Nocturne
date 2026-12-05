@@ -332,7 +332,13 @@ async fn unlock(
     let (token, session) = state
         .sessions
         .unlock(&request.phrase, &request.account)
-        .map_err(bad_request)?;
+        .map_err(|e| {
+            if e.starts_with("too many") {
+                (StatusCode::TOO_MANY_REQUESTS, e)
+            } else {
+                bad_request(e)
+            }
+        })?;
     Ok(Json(UnlockResponse {
         token,
         address: session.address,
