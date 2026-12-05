@@ -1,0 +1,28 @@
+services:
+  relay:
+    image: ghcr.io/ssit2051/nocturne-node:latest
+    command:
+      - relay
+      - --listen
+      - 0.0.0.0:9000
+      - --price-per-mb
+      - "1000"
+      - --rpc
+      - http://node:8545
+    ports:
+      - "9000:9000"
+    environment:
+      RUST_LOG: nocturne_node=warn
+      NOCTURNE_KEY: ${NOCTURNE_KEY:?set NOCTURNE_KEY to the relay seed in hex}
+    cpus: "0.5"
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 512
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

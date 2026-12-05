@@ -1,0 +1,36 @@
+[Unit]
+Description=Nocturne exit relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nocturne
+Group=nocturne
+EnvironmentFile=/etc/nocturne/relay.env
+ExecStart=/usr/local/bin/nocturne-node relay \
+  --listen 0.0.0.0:9000 \
+  --price-per-mb 1000 \
+  --rpc http://127.0.0.1:8545
+Environment=RUST_LOG=nocturne_node=warn
+Restart=on-failure
+RestartSec=5s
+
+# Small box: one half core and half a gigabyte, hard.
+CPUQuota=50%
+MemoryMax=512M
+MemoryHigh=448M
+TasksMax=512
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/nocturne
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target
