@@ -115,3 +115,112 @@ mod tests {
         assert!(!should_sync(&head(11, 1), &head(11, 2)));
     }
 }
+
+/// What the sync loop should do next, given our head and what peers claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Ask this peer for blocks from our height.
+    Request { peer: std::net::SocketAddr, from: u64 },
+    /// Tell this peer where we are.
+    Announce { peer: std::net::SocketAddr },
+}
+
+/// Plan one tick of the sync loop.
+///
+/// Peers ahead of us get a request; peers behind or level get an
+/// announcement. The list is ordered so the caller's behaviour is
+/// reproducible: requests first, then announcements, each by address.
+pub fn plan(
+    mine: Announcement,
+    peers: &[(std::net::SocketAddr, Announcement)],
+) -> Vec<Action> {
+    let mut requests = Vec::new();
+    let mut announces = Vec::new();
+    for (addr, peer) in peers {
+        if should_sync(peer, &mine) {
+            requests.push(Action::Request {
+                peer: *addr,
+                from: mine.height + 1,
+            });
+        } else if preferred(&mine, peer) {
+            announces.push(Action::Announce { peer: *addr });
+        }
+    }
+    requests.sort_by_key(|a| match a {
+        Action::Request { peer, .. } => *peer,
+        Action::Announce { peer } => *peer,
+    });
+    announces.sort_by_key(|a| match a {
+        Action::Announce { peer } => *peer,
+        Action::Request { peer, .. } => *peer,
+    });
+    requests.extend(announces);
+    requests
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    fn addr(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    fn head(height: u64, byte: u8) -> Announcement {
+        Announcement {
+            height,
+            hash: [byte; 32],
+        }
+    }
+
+    #[test]
+    fn an_empty_table_produces_no_work() {
+        assert!(plan(head(5, 1), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_peer_ahead_is_asked_for_the_next_block() {
+        let actions = plan(head(5, 1), &[(addr(1), head(9, 2))]);
+        assert_eq!(
+            actions,
+            vec![Action::Request {
+                peer: addr(1),
+                from: 6
+            }]
+        );
+    }
+
+    #[test]
+    fn a_peer_behind_is_told_where_we_are() {
+        let actions = plan(head(9, 1), &[(addr(1), head(5, 2))]);
+        assert_eq!(actions, vec![Action::Announce { peer: addr(1) }]);
+    }
+
+    #[test]
+    fn a_peer_at_our_height_is_left_alone() {
+        let same = head(9, 5);
+        assert!(plan(same, &[(addr(1), same)]).is_empty());
+        // Equal-height reorgs are not attempted yet; `preferred` decides the
+        // head, but the loop only pulls blocks from peers that are ahead.
+        assert!(plan(head(9, 9), &[(addr(1), head(9, 1))]).is_empty());
+    }
+
+    #[test]
+    fn requests_come_before_announcements() {
+        let actions = plan(
+            head(5, 1),
+            &[(addr(1), head(2, 1)), (addr(2), head(7, 1))],
+        );
+        assert_eq!(
+            actions,
+            vec![
+                Action::Request {
+                    peer: addr(2),
+                    from: 6
+                },
+                Action::Announce { peer: addr(1) }
+            ]
+        );
+    }
+}
