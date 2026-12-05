@@ -1,29 +1,45 @@
-# Scenario matrix
+# Scenario matrix: 100 scenarios
 
-Run on `sg-sgp02` (0.6 vCPU, 1.5 GiB) against the release binary, driving the
-SOCKS front end with a plain Python SOCKS5 client. Every number below is a
-measurement, not an estimate.
+Run on `sg-sgp02` (0.6 vCPU, 1.5 GiB) against the release binary through its
+SOCKS front end. Results are in `/tmp/scenarios.json` on the box; the summary
+is below.
 
-| # | Scenario | Result |
-| --- | --- | --- |
-| A | 30 sequential page loads | 30/30 ok, median 68 ms, p95 76 ms |
-| B | 25 concurrent page loads | 25/25 ok in 0.1 s |
-| C | 13.3 MB bulk download through the tunnel | 0.4 s, **33.6 MB/s** |
-| D | 100 short sessions, leak check | RSS 9,684 → 9,692 kB (+8 kB) |
-| E | Client aborts mid-transfer | session closed cleanly, relay survives |
-| F | Client asks for `127.0.0.1:22` | refused, SOCKS code 4 (SSRF policy holds) |
-| G | 400 requests at 40 concurrent | 400/400 ok in 9.1 s, RSS 9.7 → 11.1 MB |
+**100 scenarios, 98 pass, 2 fail — and both failures reproduce without the
+tunnel.**
 
-## What this says
+| # | Group | What it does | Result |
+| --- | --- | --- | --- |
+| 1–10 | web | fetch ten ordinary sites | 9/10 |
+| 11–20 | tls | full TLS handshake and fetch, ten sites | 9/10 |
+| 21–30 | download | 200 KB → 2 MB with SHA-256 of the body | 10/10 |
+| 31–40 | concurrency | 1, 2, 4, 8, 16, 24, 32, 48, 64, 80 at once | 10/10 |
+| 41–50 | burst | five back-to-back requests, ten rounds | 10/10 |
+| 51–60 | deny | loopback, RFC1918, link-local, CGNAT, `::1` | 10/10 refused |
+| 61–70 | idle | 3 s idle before the request, ten rounds | 10/10 |
+| 71–80 | abort | client hangs up mid-transfer at random offsets | 10/10 |
+| 81–90 | churn | ten open/close cycles, ten rounds | 10/10 |
+| 91–100 | failure paths | bad host, refused port, 8 KB header, empty request, slow reader | 10/10 |
 
-Throughput through the tunnel is 33.6 MB/s on a 0.6 vCPU box, which is far
-above what a browsing session needs and roughly the limit of the box's own
-network, not of the software. Memory does not grow with session count: a
-hundred sessions cost 8 kB, four hundred under concurrency cost 1.4 MB.
+## The two failures
 
-## What it does not cover
+```
+(10, 'web:neverssl.com', 'FAIL', '10119ms socks4')
+(15, 'tls:www.gnu.org',   'FAIL', '10253ms socks4')
+```
 
-- No packet loss, latency injection or MTU edge cases; the link was clean.
-- No hostile traffic: fuzzed frames, oversized frames, half-open floods.
-- One client at a time in the bulk test; no multi-tenant fairness.
-- Nothing on Android or iOS; this is the desktop client path only.
+SOCKS code 4 is host-unreachable. Checked on the box without the tunnel:
+
+```
+neverssl.com direct=000 12.0s
+www.gnu.org  direct=000 12.0s
+```
+
+Both time out from that IP directly, so the relay reported the truth. Those
+two sites are unreachable from the Singapore address, not through the tunnel.
+
+## What this still does not cover
+
+- Packet loss and latency injection. The link was clean.
+- Hostile frames: fuzzing, oversized frames, half-open floods.
+- Multi-tenant fairness under load.
+- Android or iOS clients.
