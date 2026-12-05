@@ -127,6 +127,10 @@ pub enum Action {
     Request { peer: std::net::SocketAddr, from: u64 },
     /// Tell this peer where we are.
     Announce { peer: std::net::SocketAddr },
+    /// The peer holds a competing head at our height that wins the
+    /// tie-break. Reorg is not implemented yet, so this is surfaced for the
+    /// caller to log or refuse rather than silently ignored.
+    Fork { peer: std::net::SocketAddr },
 }
 
 /// Plan one tick of the sync loop.
@@ -140,6 +144,7 @@ pub fn plan(
 ) -> Vec<Action> {
     let mut requests = Vec::new();
     let mut announces = Vec::new();
+    let mut forks = Vec::new();
     for (addr, peer) in peers {
         if should_sync(peer, &mine) {
             requests.push(Action::Request {
@@ -148,17 +153,18 @@ pub fn plan(
             });
         } else if preferred(&mine, peer) {
             announces.push(Action::Announce { peer: *addr });
+        } else if preferred(peer, &mine) {
+            forks.push(Action::Fork { peer: *addr });
         }
     }
-    requests.sort_by_key(|a| match a {
-        Action::Request { peer, .. } => *peer,
-        Action::Announce { peer } => *peer,
-    });
-    announces.sort_by_key(|a| match a {
-        Action::Announce { peer } => *peer,
-        Action::Request { peer, .. } => *peer,
-    });
+    let key = |a: &Action| match a {
+        Action::Request { peer, .. } | Action::Announce { peer } | Action::Fork { peer } => *peer,
+    };
+    requests.sort_by_key(key);
+    announces.sort_by_key(key);
+    forks.sort_by_key(key);
     requests.extend(announces);
+    requests.extend(forks);
     requests
 }
 
@@ -205,9 +211,21 @@ mod plan_tests {
     fn a_peer_at_our_height_is_left_alone() {
         let same = head(9, 5);
         assert!(plan(same, &[(addr(1), same)]).is_empty());
-        // Equal-height reorgs are not attempted yet; `preferred` decides the
-        // head, but the loop only pulls blocks from peers that are ahead.
-        assert!(plan(head(9, 9), &[(addr(1), head(9, 1))]).is_empty());
+    }
+
+    #[test]
+    fn a_competing_head_is_surfaced_as_a_fork() {
+        // Reorg is not implemented; the conflict must still be reported so it
+        // is visible rather than silently dropped.
+        assert_eq!(
+            plan(head(9, 9), &[(addr(1), head(9, 1))]),
+            vec![Action::Fork { peer: addr(1) }]
+        );
+        // We win the tie, so we tell the peer where we are instead.
+        assert_eq!(
+            plan(head(9, 1), &[(addr(1), head(9, 9))]),
+            vec![Action::Announce { peer: addr(1) }]
+        );
     }
 
     #[test]
