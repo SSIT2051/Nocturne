@@ -16,6 +16,7 @@ pub mod data;
 pub mod keys;
 pub mod prf;
 pub mod reliability;
+pub mod stream;
 
 /// The opcodes OpenVPN defines. Values are the spec's, not ours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
