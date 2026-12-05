@@ -24,6 +24,15 @@ use nocturne_crypto::receipt::{Receipt, RECEIPT_VERSION};
 pub trait TokenVerifier: std::fmt::Debug + Send + Sync {
     /// `true` when the token is valid and the account behind it has credit.
     fn verify(&self, token: &str) -> bool;
+
+    /// Verify a token presented by a specific peer.
+    ///
+    /// A verifier that binds tokens to an identity overrides this; the
+    /// default keeps the older bearer semantics so unbound deployments
+    /// keep working while clients migrate.
+    fn verify_for(&self, token: &str, _peer: [u8; 32]) -> bool {
+        self.verify(token)
+    }
 }
 
 /// Relay behaviour and pricing.
@@ -105,7 +114,7 @@ where
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(TunnelError::Timeout),
         };
-        if !verifier.verify(&token) {
+        if !verifier.verify_for(&token, session.peer_identity) {
             let _ = send_frame(
                 &mut sink,
                 &TunnelFrame::Error {
