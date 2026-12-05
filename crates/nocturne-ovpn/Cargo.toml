@@ -12,5 +12,6 @@ digest = "0.10"
 chacha20poly1305 = "0.10"
 rustls = "0.23"
 
-[dev-dependencies]
 rcgen = "0.13"
+
+[dev-dependencies]
