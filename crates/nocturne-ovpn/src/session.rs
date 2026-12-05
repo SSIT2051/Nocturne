@@ -85,6 +85,9 @@ pub struct Session {
     pub endpoint: Endpoint,
     pub reliability: Reliability,
     pub session_id: [u8; 8],
+    /// Datagrams dropped by the replay window. A non-zero count after a
+    /// handshake means the id accounting is wrong, not the crypto.
+    pub dropped: u64,
 }
 
 impl Session {
@@ -95,6 +98,7 @@ impl Session {
             endpoint,
             reliability: Reliability::new(),
             session_id,
+            dropped: 0,
         }
     }
 
@@ -157,6 +161,7 @@ impl Session {
             ));
         }
         if !self.reliability.accept(packet.packet_id) {
+            self.dropped += 1;
             return Ok(false);
         }
         if !packet.payload.is_empty() {
