@@ -34,6 +34,19 @@ impl UdpLink {
         self.socket.send_to(&packet.encode(), to)
     }
 
+    /// Send raw bytes, for data packets which are not control packets.
+    pub fn send_raw(&self, bytes: &[u8], to: SocketAddr) -> io::Result<usize> {
+        self.socket.send_to(bytes, to)
+    }
+
+    /// Read one raw datagram.
+    pub fn recv_raw(&self) -> io::Result<(Vec<u8>, SocketAddr)> {
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        let (len, from) = self.socket.recv_from(&mut buf)?;
+        buf.truncate(len);
+        Ok((buf, from))
+    }
+
     /// Read one datagram and decode it. A datagram that does not decode is
     /// reported as an error rather than returned as an empty packet.
     pub fn recv(&self) -> io::Result<(ControlPacket, SocketAddr)> {

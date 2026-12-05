@@ -98,6 +98,8 @@ pub struct Session {
     pub endpoint: Endpoint,
     pub reliability: Reliability,
     pub session_id: [u8; 8],
+    /// Our peer id, stamped into data packets.
+    pub peer_id: u32,
     /// Datagrams dropped by the replay window. A non-zero count after a
     /// handshake means the id accounting is wrong, not the crypto.
     pub dropped: u64,
@@ -111,6 +113,7 @@ impl Session {
             endpoint,
             reliability: Reliability::new(),
             session_id,
+            peer_id: 1,
             dropped: 0,
         }
     }
@@ -182,6 +185,55 @@ impl Session {
             self.endpoint.process()?;
         }
         Ok(true)
+    }
+
+    /// Seal a payload and send it as a data packet.
+    pub fn send_data(
+        &mut self,
+        channel: &mut crate::data::DataChannel,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        let sealed = channel
+            .seal(payload)
+            .ok_or_else(|| io::Error::other("seal failed"))?;
+        let mut buf = Vec::with_capacity(5 + sealed.len());
+        buf.push(crate::header_byte(Opcode::DataV2, 0));
+        buf.extend_from_slice(&self.peer_id.to_le_bytes());
+        buf.extend_from_slice(&sealed);
+        self.link.send_raw(&buf, self.peer).map(|_| ())
+    }
+
+    /// Receive one data packet, if one is waiting.
+    pub fn recv_data(
+        &mut self,
+        channel: &mut crate::data::DataChannel,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let (buf, from) = match self.link.recv_raw() {
+            Ok(v) => v,
+            Err(e)
+                if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
+        if from != self.peer {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected peer"));
+        }
+        let (opcode, _) = crate::parse_header_byte(*buf.first().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "empty datagram")
+        })?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad opcode"))?;
+        if opcode != Opcode::DataV2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a data packet",
+            ));
+        }
+        let body = buf.get(5..).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "short data packet")
+        })?;
+        Ok(channel.open(body))
     }
 
     /// Write application bytes into the encrypted channel.

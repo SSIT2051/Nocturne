@@ -161,3 +161,50 @@ fn key_method_two_crosses_the_live_session() {
     );
     assert_eq!(ClientRequest::decode(&received), Some(request));
 }
+
+#[test]
+fn a_data_packet_crosses_the_live_session() {
+    use nocturne_ovpn::data::DataChannel;
+    use nocturne_ovpn::keys;
+
+    let (client_config, server_config) = configs();
+    let timeout = Duration::from_millis(100);
+    let client_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let server_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), timeout).unwrap();
+    let client_addr = client_link.local_addr().unwrap();
+    let server_addr = server_link.local_addr().unwrap();
+
+    let mut client = Session::new(
+        client_link,
+        server_addr,
+        Endpoint::Client(
+            nocturne_ovpn::session::client_endpoint(client_config, "localhost").unwrap(),
+        ),
+        [5u8; 8],
+    );
+    let mut server = Session::new(
+        server_link,
+        client_addr,
+        Endpoint::Server(rustls::ServerConnection::new(server_config).unwrap()),
+        [6u8; 8],
+    );
+
+    client.open().unwrap();
+    client.drive(&mut server, 64).unwrap();
+
+    let material = keys::for_key_id(&[0x33u8; keys::KEY_ID_STRIDE], 0, 32, 32).unwrap();
+    let client_key: [u8; 32] = material.send_cipher.try_into().unwrap();
+    let mut sender = DataChannel::new(&client_key);
+    let mut receiver = DataChannel::new(&client_key);
+
+    client.send_data(&mut sender, b"a packet through the tunnel").unwrap();
+
+    let mut got = None;
+    for _ in 0..4 {
+        if let Some(payload) = server.recv_data(&mut receiver).unwrap() {
+            got = Some(payload);
+            break;
+        }
+    }
+    assert_eq!(got.as_deref(), Some(&b"a packet through the tunnel"[..]));
+}
