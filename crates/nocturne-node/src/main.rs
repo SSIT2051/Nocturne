@@ -2,6 +2,8 @@
 
 mod auth;
 mod devnet;
+#[allow(dead_code)]
+mod peers;
 mod relay_node;
 mod rpc;
 mod socks_node;
