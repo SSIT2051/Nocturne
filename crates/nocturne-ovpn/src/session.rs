@@ -156,6 +156,25 @@ impl Session {
         Ok(())
     }
 
+    /// Feed an already-received control packet to the session.
+    pub fn feed(&mut self, packet: ControlPacket, from: SocketAddr) -> io::Result<()> {
+        if from != self.peer {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "datagram from an unexpected peer",
+            ));
+        }
+        if !self.reliability.accept(packet.packet_id) {
+            self.dropped += 1;
+            return Ok(());
+        }
+        if !packet.payload.is_empty() {
+            self.endpoint.read_tls(&packet.payload)?;
+            self.endpoint.process()?;
+        }
+        Ok(())
+    }
+
     /// Read one datagram, feed it to TLS, and return whether it carried data.
     pub fn pump_once(&mut self) -> io::Result<bool> {
         let (packet, from) = match self.link.recv() {
@@ -170,20 +189,7 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
-        if from != self.peer {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "datagram from an unexpected peer",
-            ));
-        }
-        if !self.reliability.accept(packet.packet_id) {
-            self.dropped += 1;
-            return Ok(false);
-        }
-        if !packet.payload.is_empty() {
-            self.endpoint.read_tls(&packet.payload)?;
-            self.endpoint.process()?;
-        }
+        self.feed(packet, from)?;
         Ok(true)
     }
 

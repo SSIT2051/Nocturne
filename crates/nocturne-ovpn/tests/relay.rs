@@ -85,3 +85,52 @@ fn the_relay_carries_a_packet_to_a_destination_and_back() {
     }
     assert_eq!(reply.as_deref(), Some(&b"200 ok"[..]));
 }
+
+#[test]
+fn a_relay_accepts_a_client_that_connects_to_it() {
+    use nocturne_ovpn::relay::RelayServer;
+
+    let (client_config, server_config) = configs();
+    let mut server = RelayServer::bind("127.0.0.1:0".parse().unwrap(), server_config).unwrap();
+    let addr = server.local_addr().unwrap();
+
+    let client_link = UdpLink::bind("127.0.0.1:0".parse().unwrap(), Duration::from_millis(100)).unwrap();
+    let mut client = Session::new(
+        client_link,
+        addr,
+        Endpoint::Client(client_endpoint(client_config, "localhost").unwrap()),
+        [4u8; 8],
+    );
+
+    client.open().unwrap();
+
+    let mut rounds = 0;
+    while rounds < 64 {
+        client.flush().unwrap();
+        server.poll().unwrap();
+        let _ = client.pump_once().unwrap();
+        rounds += 1;
+        if server.session.is_some() && !client.is_handshaking() && !server.is_handshaking() {
+            break;
+        }
+    }
+
+    assert!(server.session.is_some(), "relay never accepted the client");
+    assert!(!client.is_handshaking(), "client still handshaking");
+    assert!(!server.is_handshaking(), "relay still handshaking");
+
+    let key = [0x77u8; 32];
+    let mut client_channel = DataChannel::new(&key);
+    let mut server_channel = DataChannel::new(&key);
+    client.send_data(&mut client_channel, b"after accept").unwrap();
+
+    let mut got = None;
+    let session = server.session.as_mut().unwrap();
+    for _ in 0..4 {
+        if let Some(payload) = session.recv_data(&mut server_channel).unwrap() {
+            got = Some(payload);
+            break;
+        }
+    }
+    assert_eq!(got.as_deref(), Some(&b"after accept"[..]));
+}
