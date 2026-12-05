@@ -1,18 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/nocturne-crypto",
-    "crates/nocturne-wire",
-    "crates/nocturne-tunnel",
-    "crates/nocturne-tun",
-    "crates/nocturne-wg",
     "crates/nocturne-ovpn",
-    "crates/nocturne-mobile",
-    "crates/nocturne-chain",
-    "crates/nocturne-node",
-    "crates/nocturne-wasm",
-    "apps/desktop/src-tauri",
-    "apps/desktop-native",
 ]
 
 [workspace.package]
