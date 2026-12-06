@@ -1,12 +1,13 @@
 # CI evidence, 2026-12-05
 
 PR: https://github.com/SSIT2051/Nocturne/pull/2
-Head: 8d346d2002b9af90ba4691835da2638276ae7001
+Code commit: 50b4966e250e928f544c75c05941d1a690656531
 
-Build run: https://github.com/SSIT2051/Nocturne/actions/runs/47455355130
-Security run: https://github.com/SSIT2051/Nocturne/actions/runs/47455355171
+Build run: https://github.com/SSIT2051/Nocturne/actions/runs/47457494805
+Security run: https://github.com/SSIT2051/Nocturne/actions/runs/47457494806
 
 Passed: tests, desktop (linux/macos/windows), desktop-native
 (linux/macos/windows), android (apk), android-native (compose apk, API 30
 emulator boot), supply-chain. The signed-release job is tag-only and skipped
-on pull requests.
+on pull requests. This evidence file was refreshed in a docs-only commit after
+the green run.
